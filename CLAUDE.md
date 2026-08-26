@@ -17,7 +17,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 - `data/raw/` is **immutable** — treat it as read-only ground truth. Never edit, move, rename, or delete anything under it; write derived/processed data elsewhere (e.g. a `data/processed/` you create).
 - `data/raw/train_dataset/train_dataset/` — 15,127 training images in `images/`, with COCO-style annotations in `train_label.json` (keys: `images`, `categories`, `annotations`; bbox-only, no segmentation masks). 34 categories covering marine/beach litter classes (e.g. `plastic_bottle`, `fishing_net_rope`, `cigarette_butt`, `metal_can`, `other`), 32,189 annotations total.
-- `data/raw/test_dataset/prelim test set/` — 2,092 unlabeled test images.
+- `data/raw/test_dataset/prelim test set/` — 2,092 unlabeled test images. This is the **preliminary competition test set — do not touch it at all until the last possible moment.** It is meant to be inferred on exactly once, right before final submission. Never read, load, preprocess, or peek at it during development, and never use it to create train/val splits. All train/val splits must be carved out of `train_dataset` only.
 - `data/` and `runs/` are gitignored, along with `*.pth` checkpoints — dataset files and trained weights should never be committed.
 
 ## Modeling constraint
