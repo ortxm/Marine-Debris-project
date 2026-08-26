@@ -1,0 +1,5 @@
+data/
+runs/
+*.pth
+__pycache__/
+CLAUDE.local.md
