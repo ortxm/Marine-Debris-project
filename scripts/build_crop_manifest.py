@@ -1,28 +1,39 @@
 """
 Build the crop manifest for feature-cached training (foreground + background
 crops, pre-generated jitter views). Manifest only -- no cropped JPEGs are
-written to disk, except the 60-crop audit contact sheet.
+written to disk, except the 100-crop audit contact sheet (20 foreground, 20
+rare-class, 60 background -- background gets the largest sample since it's
+the one class that can silently poison the classifier).
 
 Read-only against data/raw/ and configs/split_assignment.csv. Writes
 configs/crop_manifest.parquet, configs/crop_manifest_sample.csv,
-docs/crop-manifest-methodology.md, and docs/audit/crops/*.jpg (+ 4 contact
-sheets).
+docs/crop-manifest-methodology.md, and docs/audit/crops/*.jpg (+ 6 contact
+sheets: overview, foreground, rare, background_1/2/3).
 
 Crop geometry (expand-to-square, pad with ImageNet-mean gray, bilinear
 resize to 448) is defined once in src/crops.py and reused here purely for
 its geometry helpers (no pixel I/O) except in the contact-sheet stage.
 
 Background crops are sampled by rejection sampling: a candidate square is
-accepted only if, against every GT box in its source image, IoU < 0.3 AND
-IoA (intersection / gt_box_area) < 0.3 -- IoU alone lets a large square
-that fully contains a small GT box through (e.g. IoU 0.03 for a square
-that visibly contains debris) -- AND its own pad_fraction does not exceed
-the split-matched foreground p95, so background crops are not
-systematically more padded than foreground crops (which would let a
-classifier learn "padding => background" as a shortcut). Background side
-length is sampled in resolution-normalized relative terms
-(side / sqrt(w*h)) from the foreground side distribution, not in absolute
-pixels, since the dataset spans a ~5x resolution range.
+accepted only if, against every GT box in its source image, IoA
+(intersection / gt_box_area) < 0.15 AND IoS (intersection / square_area)
+< 0.15 AND its own pad_fraction does not exceed the split-matched
+foreground p95. IoA alone lets a large square that fully contains a small
+GT box through (e.g. IoU 0.03 for a square that visibly contains debris);
+IoS is the inverse case -- a modest square sitting inside a much larger GT
+box, where IoA (normalized by the huge box's own area) stays low even
+though the square's content is almost entirely that box. Source images
+where a single GT box covers more than 40% of frame area are excluded from
+background eligibility outright (mostly redundant with the IoS check, but
+avoids wasting rejection-sampling attempts on a cluttered scene). IoU is
+still computed and recorded (bg_max_iou) but is reporting-only, since
+IoU <= min(IoA, IoS) always. The pad_fraction rule keeps background crops
+from being systematically more padded than foreground crops (which are
+object-centered), which would let a classifier learn "padding =>
+background" as a shortcut. Background side length is sampled in
+resolution-normalized relative terms (side / sqrt(w*h)) from the
+foreground side distribution, not in absolute pixels, since the dataset
+spans a ~5x resolution range.
 
 Usage:
   /opt/miniforge3/envs/cv/bin/python scripts/build_crop_manifest.py
@@ -72,8 +83,10 @@ EXCLUDED_TRAIN_ANNOTATION_IDS = {19903}  # degenerate bbox, min side < 4px
 BG_MAX_ANNOTATIONS = 10          # source images must have <= this many GT boxes
 BG_FRACTION_OF_FOREGROUND = 0.2
 BG_MAX_ATTEMPTS_PER_IMAGE = 50
-BG_IOU_THRESHOLD = 0.3
-BG_IOA_THRESHOLD = 0.3
+BG_IOA_THRESHOLD = 0.15          # intersection / gt_box_area
+BG_IOS_THRESHOLD = 0.15          # intersection / square_area -- catches a modest square inside a huge GT box
+BG_DOMINANT_BOX_FRACTION = 0.4   # exclude source images where any single GT box covers more of the frame than this
+LEGACY_IOU_ONLY_THRESHOLD = 0.3  # informational only: the original (pre-fix) naive IoU-alone rule
 BG_SPARSE_POOL_MIN = 30          # (bucket, split) pools smaller than this fall back to global
 BG_COUNT_FLOOR_FRACTION = 0.8    # sanity floor: final bg count must be >= this fraction of target
 
@@ -85,6 +98,8 @@ PHOTOMETRIC_LO = 0.85
 PHOTOMETRIC_HI = 1.15
 
 CONTACT_SHEET_N_PER_GROUP = 20
+CONTACT_SHEET_N_BACKGROUND = 60
+CONTACT_SHEET_N_BACKGROUND_SHEETS = 3
 CSV_SAMPLE_ROWS = 100
 
 COLUMN_ORDER = [
@@ -97,7 +112,7 @@ COLUMN_ORDER = [
     "jitter_brightness", "jitter_contrast", "jitter_saturation",
     "square_cx", "square_cy", "square_side",
     "pad_left", "pad_top", "pad_right", "pad_bottom",
-    "bg_max_iou", "bg_max_ioa", "bg_fallback_used", "crop_size_px",
+    "bg_max_iou", "bg_max_ioa", "bg_max_ios", "bg_fallback_used", "crop_size_px",
 ]
 
 
@@ -130,8 +145,19 @@ def load_split_assignment():
     return split_of, bucket_of
 
 
+def build_anns_by_image(data):
+    anns_by_image = defaultdict(list)
+    for a in data["annotations"]:
+        anns_by_image[a["image_id"]].append(a)
+    return anns_by_image
+
+
 # ---------------------------------------------------------------------------
-# Geometry: IoU / IoA of a candidate square against GT boxes
+# Geometry: IoU / IoA / IoS of a candidate square against GT boxes
+# IoA = intersection / gt_box_area (catches a small GT box swallowed by a
+# large square). IoS = intersection / square_area (the inverse: a modest
+# square sitting inside a much larger GT box). IoU is always <= min(IoA,
+# IoS), so it is reporting-only, not an acceptance criterion.
 # ---------------------------------------------------------------------------
 
 def square_gt_overlap(square, box):
@@ -147,18 +173,20 @@ def square_gt_overlap(square, box):
     union = sq_area + gt_area - inter
     iou = inter / union if union > 0 else 0.0
     ioa = inter / gt_area if gt_area > 0 else 0.0
-    return iou, ioa
+    ios = inter / sq_area if sq_area > 0 else 0.0
+    return iou, ioa, ios
 
 
-def max_iou_ioa(square, boxes):
+def max_iou_ioa_ios(square, boxes):
     if not boxes:
-        return 0.0, 0.0
-    ious, ioas = [], []
+        return 0.0, 0.0, 0.0
+    ious, ioas, ioss = [], [], []
     for b in boxes:
-        iou, ioa = square_gt_overlap(square, b)
+        iou, ioa, ios = square_gt_overlap(square, b)
         ious.append(iou)
         ioas.append(ioa)
-    return max(ious), max(ioas)
+        ioss.append(ios)
+    return max(ious), max(ioas), max(ioss)
 
 
 # ---------------------------------------------------------------------------
@@ -203,6 +231,7 @@ def build_foreground_records(data, images_by_id, split_of, bucket_of, id_to_name
             "base_pad_fraction": pad_frac,
             "bg_max_iou": None,
             "bg_max_ioa": None,
+            "bg_max_ios": None,
             "bg_fallback_used": None,
         })
     return fg_records
@@ -231,17 +260,39 @@ def build_reference_pools(fg_records):
 
 
 # ---------------------------------------------------------------------------
+# Stage 3b: dominant-box exclusion for background eligibility
+# ---------------------------------------------------------------------------
+
+def compute_eligible_background_images(anns_by_image, images_by_id):
+    n_max_ann_ok = 0
+    eligible = []
+    n_excluded_dominant = 0
+    for img_id, anns in anns_by_image.items():
+        if len(anns) > BG_MAX_ANNOTATIONS:
+            continue
+        n_max_ann_ok += 1
+        img = images_by_id[img_id]
+        img_area = img["width"] * img["height"]
+        max_box_frac = max(a["bbox"][2] * a["bbox"][3] for a in anns) / img_area if img_area > 0 else 1.0
+        if max_box_frac > BG_DOMINANT_BOX_FRACTION:
+            n_excluded_dominant += 1
+            continue
+        eligible.append(img_id)
+    eligible.sort()
+    return eligible, n_max_ann_ok, n_excluded_dominant
+
+
+# ---------------------------------------------------------------------------
 # Stage 4: background generation (rejection sampling)
 # ---------------------------------------------------------------------------
 
-def generate_background_records(data, images_by_id, split_of, bucket_of,
+def generate_background_records(anns_by_image, images_by_id, split_of, bucket_of,
                                   ratio_pool, ratio_pool_global, pad_p95, n_foreground):
-    anns_by_image = defaultdict(list)
-    for a in data["annotations"]:
-        anns_by_image[a["image_id"]].append(a)
-
-    eligible = sorted(img_id for img_id, anns in anns_by_image.items() if len(anns) <= BG_MAX_ANNOTATIONS)
-    log(f"Background-eligible images (<= {BG_MAX_ANNOTATIONS} annotations): {len(eligible)}")
+    eligible, n_max_ann_ok, n_excluded_dominant = compute_eligible_background_images(anns_by_image, images_by_id)
+    log(f"Background-eligible images (<= {BG_MAX_ANNOTATIONS} annotations): {n_max_ann_ok}")
+    log(f"  excluded for a dominant GT box (> {100*BG_DOMINANT_BOX_FRACTION:.0f}% of frame area): "
+        f"{n_excluded_dominant}")
+    log(f"  eligible after dominant-box exclusion: {len(eligible)}")
 
     rng_bg = random.Random(SEED_BACKGROUND)
     order = list(eligible)
@@ -252,10 +303,12 @@ def generate_background_records(data, images_by_id, split_of, bucket_of,
 
     bg_records = []
     stats = {
-        "ioa_rejected_would_pass_iou_count": 0,
+        "ioa_rejected_would_pass_iou_count": 0,   # legacy/informational, vs LEGACY_IOU_ONLY_THRESHOLD
+        "ios_rejected_would_pass_ioa_count": 0,   # candidates IoA alone would accept but IoS catches
         "pad_rejected_count": 0,
         "n_images_skipped_exhausted": 0,
         "n_fallback_used": 0,
+        "n_excluded_dominant_box": n_excluded_dominant,
     }
 
     for image_id in order:
@@ -280,10 +333,12 @@ def generate_background_records(data, images_by_id, split_of, bucket_of,
             cx = rng_bg.uniform(0.0, w)
             cy = rng_bg.uniform(0.0, h)
 
-            max_iou, max_ioa = max_iou_ioa((cx, cy, side), gt_boxes)
-            if max_iou < BG_IOU_THRESHOLD and max_ioa >= BG_IOA_THRESHOLD:
+            max_iou, max_ioa, max_ios = max_iou_ioa_ios((cx, cy, side), gt_boxes)
+            if max_iou < LEGACY_IOU_ONLY_THRESHOLD and max_ioa >= LEGACY_IOU_ONLY_THRESHOLD:
                 stats["ioa_rejected_would_pass_iou_count"] += 1
-            if not (max_iou < BG_IOU_THRESHOLD and max_ioa < BG_IOA_THRESHOLD):
+            if max_ioa < BG_IOA_THRESHOLD and max_ios >= BG_IOS_THRESHOLD:
+                stats["ios_rejected_would_pass_ioa_count"] += 1
+            if not (max_ioa < BG_IOA_THRESHOLD and max_ios < BG_IOS_THRESHOLD):
                 continue
 
             pad_frac = square_pad_fraction(cx, cy, side, w, h)
@@ -291,14 +346,14 @@ def generate_background_records(data, images_by_id, split_of, bucket_of,
                 stats["pad_rejected_count"] += 1
                 continue
 
-            accepted = (cx, cy, side, max_iou, max_ioa, pad_frac)
+            accepted = (cx, cy, side, max_iou, max_ioa, max_ios, pad_frac)
             break
 
         if accepted is None:
             stats["n_images_skipped_exhausted"] += 1
             continue
 
-        cx, cy, side, max_iou, max_ioa, pad_frac = accepted
+        cx, cy, side, max_iou, max_ioa, max_ios, pad_frac = accepted
         if fallback_used:
             stats["n_fallback_used"] += 1
 
@@ -321,12 +376,15 @@ def generate_background_records(data, images_by_id, split_of, bucket_of,
             "base_pad_fraction": pad_frac,
             "bg_max_iou": max_iou,
             "bg_max_ioa": max_ioa,
+            "bg_max_ios": max_ios,
             "bg_fallback_used": fallback_used,
         })
 
     log(f"Background crops generated: {len(bg_records)} / target {bg_target}")
     log(f"  images skipped (attempt exhaustion): {stats['n_images_skipped_exhausted']}")
-    log(f"  ioa_rejected_would_pass_iou_count: {stats['ioa_rejected_would_pass_iou_count']}")
+    log(f"  ioa_rejected_would_pass_iou_count (legacy, vs {LEGACY_IOU_ONLY_THRESHOLD}): "
+        f"{stats['ioa_rejected_would_pass_iou_count']}")
+    log(f"  ios_rejected_would_pass_ioa_count: {stats['ios_rejected_would_pass_ioa_count']}")
     log(f"  pad_rejected_count: {stats['pad_rejected_count']}")
     if bg_records:
         log(f"  fallback-pool used: {stats['n_fallback_used']} "
@@ -338,6 +396,55 @@ def generate_background_records(data, images_by_id, split_of, bucket_of,
         f"or the eligible-image pool too small")
 
     return bg_records, stats, bg_target
+
+
+# ---------------------------------------------------------------------------
+# Contamination audit of the previously-built manifest (if present): re-test
+# its already-accepted background squares against the NEW, tighter rule,
+# using their exact stored geometry -- this measures actual contamination,
+# not an estimate.
+# ---------------------------------------------------------------------------
+
+def audit_legacy_contamination(anns_by_image, id_to_name):
+    old_path = os.path.join(CONFIGS_DIR, "crop_manifest.parquet")
+    if not os.path.exists(old_path):
+        return None
+    old_df = pd.read_parquet(old_path)
+    if "kind" not in old_df.columns:
+        return None
+    old_bg = old_df[old_df["kind"] == "background"].drop_duplicates("crop_id")
+    total = len(old_bg)
+    if total == 0:
+        return None
+
+    contaminated = 0
+    offender_counts = Counter()
+    for row in old_bg.itertuples(index=False):
+        gt_anns = anns_by_image.get(row.image_id, [])
+        if not gt_anns:
+            continue
+        square = (float(row.base_square_cx), float(row.base_square_cy), float(row.base_square_side))
+        max_ioa, max_ios = 0.0, 0.0
+        best_box, best_score = None, -1.0
+        for a in gt_anns:
+            _iou, ioa, ios = square_gt_overlap(square, a["bbox"])
+            max_ioa = max(max_ioa, ioa)
+            max_ios = max(max_ios, ios)
+            score = max(ioa, ios)
+            if score > best_score:
+                best_score = score
+                best_box = a
+        if max_ioa >= BG_IOA_THRESHOLD or max_ios >= BG_IOS_THRESHOLD:
+            contaminated += 1
+            if best_box is not None:
+                offender_counts[id_to_name[best_box["category_id"]]] += 1
+
+    return {
+        "total": total,
+        "contaminated": contaminated,
+        "rate": contaminated / total if total else 0.0,
+        "offender_counts": dict(offender_counts.most_common()),
+    }
 
 
 # ---------------------------------------------------------------------------
@@ -454,6 +561,7 @@ def assemble_dataframe(view_rows):
     df["context_scale"] = df["context_scale"].astype("float32")
     df["bg_max_iou"] = df["bg_max_iou"].astype("float32")
     df["bg_max_ioa"] = df["bg_max_ioa"].astype("float32")
+    df["bg_max_ios"] = df["bg_max_ios"].astype("float32")
     df["bg_fallback_used"] = df["bg_fallback_used"].astype("boolean")
 
     df["kind"] = df["kind"].astype("category")
@@ -588,7 +696,7 @@ def render_contact_sheets(df, rare_ids):
     groups_sample = {
         "foreground": pool_fg.sample(n=min(CONTACT_SHEET_N_PER_GROUP, len(pool_fg)), random_state=SEED_JITTER),
         "rare": pool_rare.sample(n=min(CONTACT_SHEET_N_PER_GROUP, len(pool_rare)), random_state=SEED_JITTER),
-        "background": pool_bg.sample(n=min(CONTACT_SHEET_N_PER_GROUP, len(pool_bg)), random_state=SEED_JITTER),
+        "background": pool_bg.sample(n=min(CONTACT_SHEET_N_BACKGROUND, len(pool_bg)), random_state=SEED_JITTER),
     }
 
     rendered = {}
@@ -607,7 +715,8 @@ def render_contact_sheets(df, rare_ids):
             if row["kind"] == "foreground":
                 caption = f"{row['category_name']} ({row['split']})"
             else:
-                caption = f"bg ({row['split']}) iou={row['bg_max_iou']:.2f} ioa={row['bg_max_ioa']:.2f}"
+                caption = (f"bg ({row['split']}) ioa={row['bg_max_ioa']:.2f} "
+                           f"ios={row['bg_max_ios']:.2f}")
             entries.append({"path": out_path, "caption": caption})
         rendered[group_name] = entries
 
@@ -616,12 +725,16 @@ def render_contact_sheets(df, rare_ids):
         captions = [e["caption"] for e in entries]
         make_contact_sheet(paths, captions, os.path.join(AUDIT_DIR, out_name), cols, tile, tile, font_caption)
 
-    all_entries = rendered["foreground"] + rendered["rare"] + rendered["background"]
-    sheet(all_entries, "crop_manifest_contact_sheet_overview.jpg", cols=10, tile=160)
+    bg_entries = rendered["background"]
+    overview_entries = rendered["foreground"] + rendered["rare"] + bg_entries[:CONTACT_SHEET_N_PER_GROUP]
+    sheet(overview_entries, "crop_manifest_contact_sheet_overview.jpg", cols=10, tile=160)
     sheet(rendered["foreground"], "crop_manifest_contact_sheet_foreground.jpg", cols=5, tile=280)
     sheet(rendered["rare"], "crop_manifest_contact_sheet_rare.jpg", cols=5, tile=280)
-    sheet(rendered["background"], "crop_manifest_contact_sheet_background.jpg", cols=5, tile=280)
-    log(f"Rendered {sum(len(v) for v in rendered.values())} audit crops + 4 contact sheets to {AUDIT_DIR}")
+    for i in range(CONTACT_SHEET_N_BACKGROUND_SHEETS):
+        chunk = bg_entries[i * CONTACT_SHEET_N_PER_GROUP:(i + 1) * CONTACT_SHEET_N_PER_GROUP]
+        sheet(chunk, f"crop_manifest_contact_sheet_background_{i+1}.jpg", cols=5, tile=280)
+    log(f"Rendered {sum(len(v) for v in rendered.values())} audit crops + "
+        f"{2 + 1 + CONTACT_SHEET_N_BACKGROUND_SHEETS} contact sheets to {AUDIT_DIR}")
 
 
 # ---------------------------------------------------------------------------
@@ -635,7 +748,7 @@ def fmt_pctl(p):
             f"p75={p['p75']:.4f} p95={p['p95']:.4f}")
 
 
-def write_methodology_doc(report, rare_ids, id_to_name, total_class_instances, bg_target):
+def write_methodology_doc(report, rare_ids, id_to_name, total_class_instances, bg_target, contamination):
     lines = []
     lines.append("# Crop manifest methodology\n")
     lines.append("Generated by `scripts/build_crop_manifest.py`. One row per (crop, jitter view); "
@@ -659,21 +772,32 @@ def write_methodology_doc(report, rare_ids, id_to_name, total_class_instances, b
 
     lines.append("## Background crops\n")
     lines.append(f"Source images: <= {BG_MAX_ANNOTATIONS} GT annotations (this excludes >20-annotation "
-                  "images by construction, since 20 > 10). One background crop is attempted per source "
-                  "image (shuffled, seed "
+                  "images by construction, since 20 > 10), AND no single GT box covering more than "
+                  f"{100*BG_DOMINANT_BOX_FRACTION:.0f}% of the frame area (dominant-box exclusion, see "
+                  "below). One background crop is attempted per eligible source image (shuffled, seed "
                   f"{SEED_BACKGROUND}), up to {BG_MAX_ATTEMPTS_PER_IMAGE} rejection-sampling attempts "
                   f"each, target count {bg_target} (20% of foreground crops).\n")
-    lines.append("**Acceptance criterion** (all three required against every GT box in the source image):\n")
-    lines.append(f"1. IoU < {BG_IOU_THRESHOLD}\n"
-                  f"2. IoA (intersection_area / gt_box_area) < {BG_IOA_THRESHOLD} -- catches a large "
-                  "square that fully contains a small GT box, which IoU alone would miss (a square many "
-                  "times the area of a small debris item can score a near-zero IoU while still being a "
-                  "picture of that debris item).\n"
+    lines.append("**Acceptance criterion** (both required against every GT box in the source image; "
+                  "IoU is computed and recorded but is reporting-only since IoU <= min(IoA, IoS) always):\n")
+    lines.append(f"1. IoA (intersection_area / gt_box_area) < {BG_IOA_THRESHOLD} -- catches a large "
+                  "square that fully contains a small GT box (a square many times the area of a small "
+                  "debris item can score a near-zero IoU while still being a picture of that debris "
+                  "item).\n"
+                  f"2. IoS (intersection_area / square_area) < {BG_IOS_THRESHOLD} -- the inverse case: a "
+                  "modest square sitting inside a much larger GT box. IoA alone doesn't catch this, "
+                  "because it's normalized by the huge box's own area, so a small square fully inside a "
+                  "huge box can still score IoA well under threshold while its own content is almost "
+                  "entirely that box.\n"
                   "3. `pad_fraction` (fraction of the base square's area outside the image) does not "
                   "exceed the split-matched foreground p95 -- background boxes are centered uniformly "
                   "over the image (unlike foreground boxes, which are object-centered), so without this "
                   "rule they would be systematically more padded, letting a classifier learn "
                   "\"padding => background\" as a shortcut instead of learning actual content.\n")
+    lines.append(f"**Dominant-box exclusion:** source images where a single GT box covers more than "
+                  f"{100*BG_DOMINANT_BOX_FRACTION:.0f}% of frame area are dropped from eligibility "
+                  "outright -- mostly redundant with the IoS check (a square inside such a box fails IoS "
+                  "anyway), but avoids wasting rejection-sampling attempts on a cluttered scene, and such "
+                  "scenes are more likely to contain unannotated debris outside the labeled box(es).\n")
     lines.append(f"**Side length** is sampled in resolution-normalized relative terms "
                   "(`r = side / sqrt(image_width * image_height)`) from the foreground `r` distribution, "
                   "split-scoped and resolution-bucket-scoped (falls back to the split-global `r` pool "
@@ -682,13 +806,34 @@ def write_methodology_doc(report, rare_ids, id_to_name, total_class_instances, b
     bg = report["bg_stats"]
     lines.append("**Results:**\n")
     lines.append(f"- background crops accepted: {report['n_bg_crops']} / target {bg_target}")
+    lines.append(f"- eligible images excluded for a dominant GT box: {bg['n_excluded_dominant_box']}")
     lines.append(f"- images skipped (attempt exhaustion): {bg['n_images_skipped_exhausted']}")
-    lines.append(f"- candidates that passed IoU alone but failed IoA (`ioa_rejected_would_pass_iou_count`): "
+    lines.append(f"- candidates that passed the legacy IoU-only rule (< {LEGACY_IOU_ONLY_THRESHOLD}) but "
+                  f"failed IoA (`ioa_rejected_would_pass_iou_count`, informational): "
                   f"{bg['ioa_rejected_would_pass_iou_count']}")
+    lines.append(f"- candidates that passed IoA < {BG_IOA_THRESHOLD} but failed IoS < {BG_IOS_THRESHOLD} "
+                  f"(`ios_rejected_would_pass_ioa_count` -- this is the new fix's own work): "
+                  f"{bg['ios_rejected_would_pass_ioa_count']}")
     lines.append(f"- candidates rejected by the pad-fraction rule alone (`pad_rejected_count`): "
                   f"{bg['pad_rejected_count']}")
     lines.append(f"- background crops that used the sparse-pool fallback: {report['n_bg_fallback_used']} "
                   f"({100*report['n_bg_fallback_used']/max(1,report['n_bg_crops']):.1f}%)\n")
+
+    if contamination is not None:
+        lines.append("## Contamination audit of the previous manifest\n")
+        lines.append("The previously-built manifest's 6,438 accepted background squares were re-tested "
+                      f"against the new rule (IoA < {BG_IOA_THRESHOLD} AND IoS < {BG_IOS_THRESHOLD}), "
+                      "using their exact stored geometry -- this is the actual contamination rate of that "
+                      "manifest, not an estimate.\n")
+        lines.append(f"- previously accepted background crops: {contamination['total']}")
+        lines.append(f"- would now be rejected: {contamination['contaminated']} "
+                      f"({100*contamination['rate']:.2f}%)\n")
+        lines.append("### Offending GT class (primary collision per rejected crop)\n")
+        lines.append("| class | rejected crops colliding with it |")
+        lines.append("|---|---:|")
+        for name, count in contamination["offender_counts"].items():
+            lines.append(f"| {name} | {count} |")
+        lines.append("")
 
     lines.append("## K assignment (jitter views per crop)\n")
     rare_list = ", ".join(f"{id_to_name[c]}({total_class_instances[c]})" for c in sorted(rare_ids))
@@ -767,11 +912,15 @@ def write_methodology_doc(report, rare_ids, id_to_name, total_class_instances, b
     lines.append(f"- total: {report['total_rows']}\n")
 
     lines.append("## Contact sheet\n")
-    lines.append("60 crops rendered via `src/crops.py::crop_square_to_tensor` (pixel-identical to what "
-                  "training will see) to `docs/audit/crops/`, and assembled into 4 contact sheets in "
-                  "`docs/audit/`: 20 random foreground (excluding rare classes), 20 from the rare "
-                  f"(K={K_RARE}) classes, 20 background -- to visually confirm background crops are "
-                  "genuinely background, not debris with a technically-low IoU.\n")
+    lines.append(f"{CONTACT_SHEET_N_PER_GROUP*2 + CONTACT_SHEET_N_BACKGROUND} crops rendered via "
+                  "`src/crops.py::crop_square_to_tensor` (pixel-identical to what training will see) to "
+                  "`docs/audit/crops/`, assembled into contact sheets in `docs/audit/`: 20 random "
+                  f"foreground (excluding rare classes), 20 from the rare (K={K_RARE}) classes, and "
+                  f"{CONTACT_SHEET_N_BACKGROUND} background split across "
+                  f"{CONTACT_SHEET_N_BACKGROUND_SHEETS} sheets of {CONTACT_SHEET_N_PER_GROUP} -- "
+                  "background is the one class that can silently poison the classifier, so it gets a "
+                  "larger sample than 20 would show. The overview sheet uses the first 20 of the 60 "
+                  "background crops alongside the foreground/rare samples.\n")
 
     lines.append("## Determinism\n")
     lines.append(f"- jitter seed: {SEED_JITTER} (`random.Random`, one instance, single pass over "
@@ -807,6 +956,30 @@ def main():
     assert not missing, f"{len(missing)} images missing from split_assignment.csv"
     log(f"Loaded {len(data['images'])} images, {len(data['annotations'])} annotations, {len(categories)} categories")
 
+    anns_by_image = build_anns_by_image(data)
+
+    # --- Contamination audit of the manifest built in the previous run, against
+    #     the new (tighter) rule, using its exact stored geometry -- must happen
+    #     before we overwrite configs/crop_manifest.parquet below --- #
+    log("Auditing previously-built manifest's background crops against the new IoA/IoS rule...")
+    contamination = audit_legacy_contamination(anns_by_image, id_to_name)
+    if contamination is not None:
+        log(f"  previously accepted background crops: {contamination['total']}")
+        log(f"  would now be rejected: {contamination['contaminated']} "
+            f"({100*contamination['rate']:.2f}%)")
+        log(f"  offending classes: {contamination['offender_counts']}")
+    else:
+        log("  no previous manifest found to audit")
+
+    # clean stale audit artifacts before regenerating (filenames/contents may shift)
+    if os.path.isdir(CROPS_AUDIT_DIR):
+        for fname in os.listdir(CROPS_AUDIT_DIR):
+            if fname.endswith(".jpg"):
+                os.remove(os.path.join(CROPS_AUDIT_DIR, fname))
+    old_bg_sheet = os.path.join(AUDIT_DIR, "crop_manifest_contact_sheet_background.jpg")
+    if os.path.exists(old_bg_sheet):
+        os.remove(old_bg_sheet)
+
     # --- Stage 1: rare-class set --- #
     rare_ids, total_class_instances = compute_rare_category_ids(data)
     log(f"Rare classes (< {K_RARE_THRESHOLD} instances, K={K_RARE}): "
@@ -822,7 +995,7 @@ def main():
 
     # --- Stage 4: background generation --- #
     bg_records, bg_stats, bg_target = generate_background_records(
-        data, images_by_id, split_of, bucket_of, ratio_pool, ratio_pool_global, pad_p95, len(fg_records))
+        anns_by_image, images_by_id, split_of, bucket_of, ratio_pool, ratio_pool_global, pad_p95, len(fg_records))
 
     # --- Stage 5+6: jitter generation + view expansion --- #
     view_rows = generate_views(fg_records, bg_records, rare_ids)
@@ -849,19 +1022,25 @@ def main():
     render_contact_sheets(df, rare_ids)
 
     # --- Stage 10: write doc --- #
-    write_methodology_doc(report, rare_ids, id_to_name, total_class_instances, bg_target)
+    write_methodology_doc(report, rare_ids, id_to_name, total_class_instances, bg_target, contamination)
 
     # --- Stage 11: commit + push --- #
     log("Committing and pushing crop-manifest artifacts...")
+    bg_sheet_files = " ".join(
+        f"docs/audit/crop_manifest_contact_sheet_background_{i+1}.jpg"
+        for i in range(CONTACT_SHEET_N_BACKGROUND_SHEETS)
+    )
     files = ("configs/crop_manifest.parquet configs/crop_manifest_sample.csv "
              "src/crops.py src/__init__.py scripts/build_crop_manifest.py "
              "docs/crop-manifest-methodology.md docs/audit/crops "
              "docs/audit/crop_manifest_contact_sheet_overview.jpg "
              "docs/audit/crop_manifest_contact_sheet_foreground.jpg "
              "docs/audit/crop_manifest_contact_sheet_rare.jpg "
-             "docs/audit/crop_manifest_contact_sheet_background.jpg")
+             f"{bg_sheet_files}")
+    os.system(f'cd "{ROOT}" && git add -A -- docs/audit')
     os.system(f'cd "{ROOT}" && git add {files}')
-    commit_msg = "Add crop manifest (foreground+background, jittered views) and shared crop function"
+    commit_msg = ("Tighten background acceptance (IoA+IoS+dominant-box exclusion), "
+                  "60-crop background audit")
     ret = os.system(f'cd "{ROOT}" && git commit -m "{commit_msg}"')
     if ret != 0:
         log("git commit failed or nothing to commit; skipping push")

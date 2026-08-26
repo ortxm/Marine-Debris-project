@@ -12,23 +12,73 @@ All 32189 annotations get a base crop. Annotation 19903 (bbox [120,0,2,1], min s
 
 ## Background crops
 
-Source images: <= 10 GT annotations (this excludes >20-annotation images by construction, since 20 > 10). One background crop is attempted per source image (shuffled, seed 20260827), up to 50 rejection-sampling attempts each, target count 6438 (20% of foreground crops).
+Source images: <= 10 GT annotations (this excludes >20-annotation images by construction, since 20 > 10), AND no single GT box covering more than 40% of the frame area (dominant-box exclusion, see below). One background crop is attempted per eligible source image (shuffled, seed 20260827), up to 50 rejection-sampling attempts each, target count 6438 (20% of foreground crops).
 
-**Acceptance criterion** (all three required against every GT box in the source image):
+**Acceptance criterion** (both required against every GT box in the source image; IoU is computed and recorded but is reporting-only since IoU <= min(IoA, IoS) always):
 
-1. IoU < 0.3
-2. IoA (intersection_area / gt_box_area) < 0.3 -- catches a large square that fully contains a small GT box, which IoU alone would miss (a square many times the area of a small debris item can score a near-zero IoU while still being a picture of that debris item).
+1. IoA (intersection_area / gt_box_area) < 0.15 -- catches a large square that fully contains a small GT box (a square many times the area of a small debris item can score a near-zero IoU while still being a picture of that debris item).
+2. IoS (intersection_area / square_area) < 0.15 -- the inverse case: a modest square sitting inside a much larger GT box. IoA alone doesn't catch this, because it's normalized by the huge box's own area, so a small square fully inside a huge box can still score IoA well under threshold while its own content is almost entirely that box.
 3. `pad_fraction` (fraction of the base square's area outside the image) does not exceed the split-matched foreground p95 -- background boxes are centered uniformly over the image (unlike foreground boxes, which are object-centered), so without this rule they would be systematically more padded, letting a classifier learn "padding => background" as a shortcut instead of learning actual content.
+
+**Dominant-box exclusion:** source images where a single GT box covers more than 40% of frame area are dropped from eligibility outright -- mostly redundant with the IoS check (a square inside such a box fails IoS anyway), but avoids wasting rejection-sampling attempts on a cluttered scene, and such scenes are more likely to contain unannotated debris outside the labeled box(es).
 
 **Side length** is sampled in resolution-normalized relative terms (`r = side / sqrt(image_width * image_height)`) from the foreground `r` distribution, split-scoped and resolution-bucket-scoped (falls back to the split-global `r` pool whenever the bucket-scoped pool has fewer than 30 samples).
 
 **Results:**
 
 - background crops accepted: 6438 / target 6438
-- images skipped (attempt exhaustion): 0
-- candidates that passed IoU alone but failed IoA (`ioa_rejected_would_pass_iou_count`): 3265
-- candidates rejected by the pad-fraction rule alone (`pad_rejected_count`): 3248
-- background crops that used the sparse-pool fallback: 112 (1.7%)
+- eligible images excluded for a dominant GT box: 1242
+- images skipped (attempt exhaustion): 2
+- candidates that passed the legacy IoU-only rule (< 0.3) but failed IoA (`ioa_rejected_would_pass_iou_count`, informational): 5179
+- candidates that passed IoA < 0.15 but failed IoS < 0.15 (`ios_rejected_would_pass_ioa_count` -- this is the new fix's own work): 1981
+- candidates rejected by the pad-fraction rule alone (`pad_rejected_count`): 4096
+- background crops that used the sparse-pool fallback: 91 (1.4%)
+
+## Contamination audit of the previous manifest
+
+The previously-built manifest's 6,438 accepted background squares were re-tested against the new rule (IoA < 0.15 AND IoS < 0.15), using their exact stored geometry -- this is the actual contamination rate of that manifest, not an estimate.
+
+- previously accepted background crops: 6438
+- would now be rejected: 1866 (28.98%)
+
+### Offending GT class (primary collision per rejected crop)
+
+| class | rejected crops colliding with it |
+|---|---:|
+| plastic_bottle | 364 |
+| fishing_net_rope | 316 |
+| other | 117 |
+| fishing_buoy_float | 92 |
+| non_food_plastic_bottle | 87 |
+| food_wrapper | 78 |
+| plastic_bag | 78 |
+| disposable_food_container | 71 |
+| foam_buoy_float | 70 |
+| glass_bottle | 67 |
+| anthropogenic_fragment | 64 |
+| straw | 49 |
+| takeaway_beverage_cup | 38 |
+| plastic_bottle_cap | 32 |
+| textile | 31 |
+| metal_can | 30 |
+| drink_carton | 29 |
+| lighter | 28 |
+| soft_float | 28 |
+| non_pet_food_beverage_container | 27 |
+| cup | 23 |
+| net_like_item | 17 |
+| foam_container | 16 |
+| disposable_tableware | 15 |
+| plastic_lid | 15 |
+| toothbrush | 15 |
+| cigarette_pack | 13 |
+| fishing_gear | 13 |
+| fish_trap_and_bait | 12 |
+| non_pet_food_container | 10 |
+| syringe_needle | 7 |
+| cigarette_butt | 7 |
+| non_food_plastic_container | 5 |
+| aluminum_packaging | 2 |
 
 ## K assignment (jitter views per crop)
 
@@ -39,7 +89,7 @@ Rare classes (< 200 instances, computed from actual counts, get K=64): fishing_g
 - background, train: K=16
 - any crop, val: K=1 (center, identity jitter)
 
-**View-level foreground:background ratio** -- background is 15.48% of all 570247 view rows (88248 background / 481999 foreground), raised from ~5% (K=4) by setting background K=16.
+**View-level foreground:background ratio** -- background is 15.41% of all 569797 view rows (87798 background / 481999 foreground), raised from ~5% (K=4) by setting background K=16.
 
 ## Jitter parameters
 
@@ -52,20 +102,20 @@ Every crop's `view_idx == 0` is an identity view (no jitter: dx=dy=0, scale=1, f
 
 Wide-profile floor is 0.85: `0.85 * context_scale(1.15) = 0.98`, keeping the object just inside the crop even at minimum scale. Every row's actual draw bounds are stored (`jitter_dxdy_bound`, `jitter_scale_lo/hi`), so the range used is auditable per row without a lookup table.
 
-Row counts by profile: {'narrow': 517492, 'wide': 52755}. Center/identity views: 38626 (== total crop count 38626).
+Row counts by profile: {'narrow': 517042, 'wide': 52755}. Center/identity views: 38626 (== total crop count 38626).
 
 ## Padding
 
-View-level (post-jitter square) pad-area-fraction distribution: p5=0.0000 p25=0.0000 median=0.0000 p75=0.0000 p95=0.2363. 127901 / 570247 rows (22.43%) have any padding.
+View-level (post-jitter square) pad-area-fraction distribution: p5=0.0000 p25=0.0000 median=0.0000 p75=0.0000 p95=0.2374. 130215 / 569797 rows (22.85%) have any padding.
 
 ### Foreground vs. background base-square pad_fraction (per crop, split-scoped)
 
 | split | kind | distribution |
 |---|---|---|
 | train | foreground | p5=0.0000 p25=0.0000 median=0.0000 p75=0.0000 p95=0.2386 |
-| train | background | p5=0.0000 p25=0.0000 median=0.0000 p75=0.0000 p95=0.1968 |
+| train | background | p5=0.0000 p25=0.0000 median=0.0000 p75=0.0283 p95=0.2003 |
 | val | foreground | p5=0.0000 p25=0.0000 median=0.0000 p75=0.0000 p95=0.2368 |
-| val | background | p5=0.0000 p25=0.0000 median=0.0000 p75=0.0000 p95=0.1926 |
+| val | background | p5=0.0000 p25=0.0000 median=0.0000 p75=0.0291 p95=0.2021 |
 
 Foreground and background pad_fraction distributions are comparable at every split (no flag raised).
 
@@ -144,15 +194,15 @@ Foreground and background pad_fraction distributions are comparable at every spl
 
 ## Split x kind row counts
 
-- train/background: 87264
+- train/background: 86784
 - train/foreground: 477168
-- val/background: 984
+- val/background: 1014
 - val/foreground: 4831
-- total: 570247
+- total: 569797
 
 ## Contact sheet
 
-60 crops rendered via `src/crops.py::crop_square_to_tensor` (pixel-identical to what training will see) to `docs/audit/crops/`, and assembled into 4 contact sheets in `docs/audit/`: 20 random foreground (excluding rare classes), 20 from the rare (K=64) classes, 20 background -- to visually confirm background crops are genuinely background, not debris with a technically-low IoU.
+100 crops rendered via `src/crops.py::crop_square_to_tensor` (pixel-identical to what training will see) to `docs/audit/crops/`, assembled into contact sheets in `docs/audit/`: 20 random foreground (excluding rare classes), 20 from the rare (K=64) classes, and 60 background split across 3 sheets of 20 -- background is the one class that can silently poison the classifier, so it gets a larger sample than 20 would show. The overview sheet uses the first 20 of the 60 background crops alongside the foreground/rare samples.
 
 ## Determinism
 
