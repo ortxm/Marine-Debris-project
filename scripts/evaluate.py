@@ -7,6 +7,14 @@ configs/split_assignment.csv -- this script never recomputes a split).
 Reports per-class AP (COCO-style, IoU .50:.95, area=all, maxDets=100,
 101-point interpolation, via pycocotools) and the 34-class macro mAP.
 
+--iou50-only additionally reports AP@50 (IoU 0.50 alone) and the
+AP@[.50:.95]/AP@50 ratio, per class and macro. This project runs a
+two-stage crop-then-classify pipeline, so localization (does a box land
+on the object at all) and classification (is the label right) are
+separate failure modes -- a low ratio with a high AP@50 means boxes are
+landing but too loosely for the stricter thresholds; a low AP@50 itself
+means the wrong class is being predicted, not just a loose box.
+
 CPU-only. No torch, no GPU, no image pixels are ever touched -- this only
 reads bbox/category_id/image_id out of JSON/CSV.
 
@@ -109,10 +117,13 @@ def predicted_category_counts(predictions):
 
 
 def evaluate(gt_dict, predictions):
-    """Runs pycocotools COCOeval (bbox, IoU .50:.95) and returns
-    {category_id: AP} for every category in gt_dict, using -1 only for
-    categories with zero val GT instances (none exist in this dataset,
-    but handled for robustness)."""
+    """Runs pycocotools COCOeval (bbox) once and returns two
+    {category_id: AP} dicts from the same precision array: AP@[.50:.95]
+    (the standard, 101-point-interpolated, averaged over all 10 IoU
+    thresholds) and AP@50 (IoU threshold 0.50 alone -- COCOeval's default
+    iouThrs is [.50, .55, ..., .95], so threshold index 0 is IoU 0.50).
+    -1 only for categories with zero val GT instances (none exist in this
+    dataset, but handled for robustness)."""
     coco_gt = _coco_from_dict(gt_dict)
     cat_ids = [c["id"] for c in gt_dict["categories"]]
 
@@ -137,16 +148,31 @@ def evaluate(gt_dict, predictions):
         ev.evaluate()
         ev.accumulate()
 
+    assert ev.params.iouThrs[0] == 0.5, "COCOeval iouThrs no longer starts at 0.50"
     precision = ev.eval["precision"]  # [T, R, K, A, M]
     ap_per_class = {}
+    ap50_per_class = {}
     for k_idx, cat_id in enumerate(cat_ids):
         p = precision[:, :, k_idx, 0, -1]  # area='all', maxDets=100
         valid = p > -1
         ap_per_class[cat_id] = float(p[valid].mean()) if valid.any() else -1.0
-    return ap_per_class
+
+        p50 = precision[0, :, k_idx, 0, -1]  # IoU 0.50 only
+        valid50 = p50 > -1
+        ap50_per_class[cat_id] = float(p50[valid50].mean()) if valid50.any() else -1.0
+    return ap_per_class, ap50_per_class
 
 
-def report(gt_dict, predictions, title=None, stream=sys.stdout):
+def _ratio(numerator, denominator):
+    """AP@[.50:.95] / AP@50 -- close to 1 means tight boxes (little drop
+    as the IoU bar rises), low means loose boxes. n/a when AP@50 is 0
+    (nothing to divide against)."""
+    if numerator < 0 or denominator < 0 or denominator == 0:
+        return None
+    return numerator / denominator
+
+
+def report(gt_dict, predictions, title=None, stream=sys.stdout, show_iou50=False):
     cat_id_to_name = {c["id"]: c["name"] for c in gt_dict["categories"]}
     val_image_ids = {im["id"] for im in gt_dict["images"]}
 
@@ -160,7 +186,7 @@ def report(gt_dict, predictions, title=None, stream=sys.stdout):
 
     val_counts = gt_instance_counts(gt_dict)
     pred_counts = predicted_category_counts(predictions)
-    ap_per_class = evaluate(gt_dict, predictions)
+    ap_per_class, ap50_per_class = evaluate(gt_dict, predictions)
 
     if title:
         print(f"\n=== {title} ===", file=stream)
@@ -168,22 +194,39 @@ def report(gt_dict, predictions, title=None, stream=sys.stdout):
     rows = []
     for cat_id in sorted(cat_id_to_name):
         ap = ap_per_class.get(cat_id, -1.0)
+        ap50 = ap50_per_class.get(cat_id, -1.0)
         rows.append((cat_id, cat_id_to_name[cat_id], val_counts.get(cat_id, 0),
-                      pred_counts.get(cat_id, 0), ap))
+                      pred_counts.get(cat_id, 0), ap, ap50))
 
-    print(f"{'id':>3} {'class':<34} {'val_n':>6} {'n_pred':>7} {'AP':>7}", file=stream)
-    for cat_id, name, val_n, n_pred, ap in rows:
+    if show_iou50:
+        header = (f"{'id':>3} {'class':<34} {'val_n':>6} {'n_pred':>7} "
+                  f"{'AP@50:95':>9} {'AP@50':>7} {'ratio':>7}")
+    else:
+        header = f"{'id':>3} {'class':<34} {'val_n':>6} {'n_pred':>7} {'AP':>7}"
+    print(header, file=stream)
+    for cat_id, name, val_n, n_pred, ap, ap50 in rows:
         ap_str = "  n/a" if ap < 0 else f"{ap:.4f}"
-        print(f"{cat_id:>3} {name:<34} {val_n:>6} {n_pred:>7} {ap_str:>7}", file=stream)
+        if show_iou50:
+            ap50_str = "  n/a" if ap50 < 0 else f"{ap50:.4f}"
+            ratio = _ratio(ap, ap50)
+            ratio_str = "  n/a" if ratio is None else f"{ratio:.4f}"
+            print(f"{cat_id:>3} {name:<34} {val_n:>6} {n_pred:>7} "
+                  f"{ap_str:>9} {ap50_str:>7} {ratio_str:>7}", file=stream)
+        else:
+            print(f"{cat_id:>3} {name:<34} {val_n:>6} {n_pred:>7} {ap_str:>7}", file=stream)
 
-    valid_aps = [ap for *_, ap in rows if ap >= 0]
+    valid_aps = [ap for *_, ap, _ in rows if ap >= 0]
     macro_map_all = float(np.mean(valid_aps)) if valid_aps else 0.0
+    valid_ap50s = [ap50 for *_, ap50 in rows if ap50 >= 0]
+    macro_ap50_all = float(np.mean(valid_ap50s)) if valid_ap50s else 0.0
 
-    selection_aps = [ap for _, _, val_n, _, ap in rows
-                      if ap >= 0 and val_n >= SELECTION_MIN_INSTANCES]
+    selection_rows = [r for r in rows if r[2] >= SELECTION_MIN_INSTANCES]
+    selection_aps = [ap for *_, ap, _ in selection_rows if ap >= 0]
     macro_map_selection = float(np.mean(selection_aps)) if selection_aps else 0.0
+    selection_ap50s = [ap50 for *_, ap50 in selection_rows if ap50 >= 0]
+    macro_ap50_selection = float(np.mean(selection_ap50s)) if selection_ap50s else 0.0
 
-    n_zero_pred_classes = sum(1 for *_, n_pred, _ in rows if n_pred == 0)
+    n_zero_pred_classes = sum(1 for *_, n_pred, _, _ in rows if n_pred == 0)
     per_class_cost = 100.0 / len(rows)
 
     print(file=stream)
@@ -196,11 +239,29 @@ def report(gt_dict, predictions, title=None, stream=sys.stdout):
     print(f"[side by side] macro_mAP_all={macro_map_all:.4f}  "
           f"macro_mAP_selection={macro_map_selection:.4f}", file=stream)
 
+    if show_iou50:
+        ratio_all = _ratio(macro_map_all, macro_ap50_all)
+        ratio_selection = _ratio(macro_map_selection, macro_ap50_selection)
+        ratio_all_str = "n/a" if ratio_all is None else f"{ratio_all:.4f}"
+        ratio_selection_str = "n/a" if ratio_selection is None else f"{ratio_selection:.4f}"
+        print(file=stream)
+        print(f"macro AP@50      (all {len(rows)} classes)                 : {macro_ap50_all:.4f}", file=stream)
+        print(f"macro AP@50      (classes with >= {SELECTION_MIN_INSTANCES} val instances, "
+              f"n={len(selection_aps)}) : {macro_ap50_selection:.4f}", file=stream)
+        print(f"[side by side] macro_AP50:95_all={macro_map_all:.4f}  "
+              f"macro_AP50_all={macro_ap50_all:.4f}  ratio={ratio_all_str}  "
+              f"(low ratio = loose boxes; low AP@50 too = wrong labels)", file=stream)
+        print(f"[side by side] macro_AP50:95_selection={macro_map_selection:.4f}  "
+              f"macro_AP50_selection={macro_ap50_selection:.4f}  ratio={ratio_selection_str}", file=stream)
+
     return {
         "macro_map_all": macro_map_all,
         "macro_map_selection": macro_map_selection,
+        "macro_ap50_all": macro_ap50_all,
+        "macro_ap50_selection": macro_ap50_selection,
         "n_zero_pred_classes": n_zero_pred_classes,
         "ap_per_class": ap_per_class,
+        "ap50_per_class": ap50_per_class,
     }
 
 
@@ -219,11 +280,12 @@ def _gt_as_predictions(gt_dict, shuffle_categories=False, seed=20260827):
     return preds
 
 
-def run_self_check(gt_dict):
+def run_self_check(gt_dict, show_iou50=False):
     ok = True
 
     print("--- (a) val GT scored against itself ---")
-    res_a = report(gt_dict, _gt_as_predictions(gt_dict), title="self-consistency")
+    res_a = report(gt_dict, _gt_as_predictions(gt_dict), title="self-consistency",
+                    show_iou50=show_iou50)
     if abs(res_a["macro_map_all"] - 1.0) > 1e-6:
         print(f"FAIL: expected macro mAP 1.0, got {res_a['macro_map_all']}")
         ok = False
@@ -232,7 +294,7 @@ def run_self_check(gt_dict):
 
     print("\n--- (b) val GT with category_id shuffled ---")
     res_b = report(gt_dict, _gt_as_predictions(gt_dict, shuffle_categories=True),
-                    title="shuffled-category sanity check")
+                    title="shuffled-category sanity check", show_iou50=show_iou50)
     if res_b["macro_map_all"] > 0.05:
         print(f"FAIL: expected macro mAP near 0, got {res_b['macro_map_all']}")
         ok = False
@@ -240,7 +302,7 @@ def run_self_check(gt_dict):
         print(f"PASS: macro mAP {res_b['macro_map_all']:.4f} is near 0")
 
     print("\n--- (c) empty prediction list ---")
-    res_c = report(gt_dict, [], title="empty predictions")
+    res_c = report(gt_dict, [], title="empty predictions", show_iou50=show_iou50)
     if res_c["macro_map_all"] != 0.0:
         print(f"FAIL: expected macro mAP exactly 0.0, got {res_c['macro_map_all']}")
         ok = False
@@ -267,6 +329,9 @@ def main():
                          help="split column value to evaluate against (default: %(default)s)")
     parser.add_argument("--self-check", action="store_true",
                          help="run the three known-answer validation cases and exit")
+    parser.add_argument("--iou50-only", action="store_true",
+                         help="also report AP@50 and the AP@[.50:.95]/AP@50 ratio, "
+                              "per class and macro, alongside the standard AP@[.50:.95]")
     args = parser.parse_args()
 
     gt_dict = load_val_gt(args.gt_json, args.split_csv, args.split_name)
@@ -275,14 +340,15 @@ def main():
           f"{len(gt_dict['categories'])} classes")
 
     if args.self_check:
-        ok = run_self_check(gt_dict)
+        ok = run_self_check(gt_dict, show_iou50=args.iou50_only)
         sys.exit(0 if ok else 1)
 
     if not args.predictions:
         parser.error("--predictions is required unless --self-check is given")
 
     predictions = load_predictions(args.predictions)
-    report(gt_dict, predictions, title=os.path.basename(args.predictions))
+    report(gt_dict, predictions, title=os.path.basename(args.predictions),
+           show_iou50=args.iou50_only)
 
 
 if __name__ == "__main__":
