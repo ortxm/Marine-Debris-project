@@ -10,3 +10,9 @@
 [06:48:28]   113960/569797 views (20.0%) elapsed=2390s rate=47.7 views/s gpu_util_mean_so_far=97%
 [06:58:35]   142672/569797 views (25.0%) elapsed=2997s rate=47.6 views/s gpu_util_mean_so_far=97%
 [07:08:29]   171088/569797 views (30.0%) elapsed=3591s rate=47.6 views/s gpu_util_mean_so_far=97%
+[08:29:47] TF32 before: {'matmul.allow_tf32': False, 'cudnn.allow_tf32': True, 'matmul.fp32_precision': 'none', 'cudnn.fp32_precision': 'none'}
+[08:29:47] TF32 after:  {'matmul.allow_tf32': True, 'cudnn.allow_tf32': True, 'matmul.fp32_precision': 'tf32', 'cudnn.fp32_precision': 'tf32'}
+[08:29:47] loading manifest
+[08:29:49] loading models: eva02_large_patch14_448.mim_m38m_ft_in22k / vit_so400m_patch16_siglip_512.v2_webli
+Warning: You are sending unauthenticated requests to the HF Hub. Please set a HF_TOKEN to enable higher rate limits and faster downloads.
+[08:29:57] using user-specified batch size: 296
