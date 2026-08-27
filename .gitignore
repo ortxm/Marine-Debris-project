@@ -3,3 +3,4 @@ runs/
 *.pth
 __pycache__/
 CLAUDE.local.md
+hf_cache/

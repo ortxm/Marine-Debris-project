@@ -74,47 +74,68 @@ def square_pad_fraction(cx, cy, side, image_width, image_height):
     return max(0.0, min(1.0, (total_area - intersect_area) / total_area))
 
 
+def crop_square_from_image(im, cx, cy, side, flip=False,
+                            brightness=1.0, contrast=1.0, saturation=1.0,
+                            output_size=CROP_SIZE, pad_color=IMAGENET_MEAN_255):
+    """THE single shared, pixel-cropping function. Takes an ALREADY-OPEN,
+    RGB-converted PIL Image (caller owns decode/lifetime -- lets callers
+    decode a source image once and stamp out many crops from it), pads
+    out-of-bounds regions with pad_color (never clamps center, never
+    stretches), optionally mirrors, applies photometric jitter
+    (brightness -> contrast -> saturation, each a no-op at 1.0) after the
+    flip and before the resize, then resizes bilinear to
+    output_size x output_size.
+
+    Returns a uint8 numpy array, shape (output_size, output_size, 3), RGB, HWC.
+    """
+    img_w, img_h = im.size
+    geom = square_pad_geometry(cx, cy, side, img_w, img_h)
+    box = (
+        int(round(geom["src_left"])), int(round(geom["src_top"])),
+        int(round(geom["src_right"])), int(round(geom["src_bottom"])),
+    )
+    # guard against a fully-degenerate/zero-area intersection
+    box = (box[0], box[1], max(box[0] + 1, box[2]), max(box[1] + 1, box[3]))
+    sub = im.crop(box)
+
+    canvas_side = max(1, int(round(side)))
+    canvas = Image.new("RGB", (canvas_side, canvas_side), pad_color)
+    paste_x = int(round(geom["pad_left"]))
+    paste_y = int(round(geom["pad_top"]))
+    canvas.paste(sub, (paste_x, paste_y))
+
+    if flip:
+        canvas = ImageOps.mirror(canvas)
+    if brightness != 1.0:
+        canvas = ImageEnhance.Brightness(canvas).enhance(brightness)
+    if contrast != 1.0:
+        canvas = ImageEnhance.Contrast(canvas).enhance(contrast)
+    if saturation != 1.0:
+        canvas = ImageEnhance.Color(canvas).enhance(saturation)
+
+    resized = canvas.resize((output_size, output_size), Image.BILINEAR)
+    return np.array(resized)
+
+
 def crop_square_to_tensor(image_path, cx, cy, side, flip=False,
                            brightness=1.0, contrast=1.0, saturation=1.0,
                            output_size=CROP_SIZE, pad_color=IMAGENET_MEAN_255):
-    """THE single shared, image-touching crop function. Opens the RAW
-    image (never a resized one), pads out-of-bounds regions with
-    pad_color (never clamps center, never stretches), optionally mirrors,
-    applies photometric jitter (brightness -> contrast -> saturation,
-    each a no-op at 1.0) after the flip and before the resize, then
-    resizes bilinear to output_size x output_size.
+    """Convenience wrapper: opens the RAW image at image_path (never a
+    resized one) and delegates to crop_square_from_image. For code that
+    needs many crops from the same source image (e.g. multiple jittered
+    views, or the same view rendered at several backbones' native
+    resolutions), decode once with Image.open(...).convert("RGB") and call
+    crop_square_from_image directly instead of this per-crop wrapper.
 
     Returns a uint8 numpy array, shape (output_size, output_size, 3), RGB, HWC.
     """
     with Image.open(image_path) as im:
         im = im.convert("RGB")
-        img_w, img_h = im.size
-        geom = square_pad_geometry(cx, cy, side, img_w, img_h)
-        box = (
-            int(round(geom["src_left"])), int(round(geom["src_top"])),
-            int(round(geom["src_right"])), int(round(geom["src_bottom"])),
+        return crop_square_from_image(
+            im, cx, cy, side, flip=flip,
+            brightness=brightness, contrast=contrast, saturation=saturation,
+            output_size=output_size, pad_color=pad_color,
         )
-        # guard against a fully-degenerate/zero-area intersection
-        box = (box[0], box[1], max(box[0] + 1, box[2]), max(box[1] + 1, box[3]))
-        sub = im.crop(box)
-
-        canvas_side = max(1, int(round(side)))
-        canvas = Image.new("RGB", (canvas_side, canvas_side), pad_color)
-        paste_x = int(round(geom["pad_left"]))
-        paste_y = int(round(geom["pad_top"]))
-        canvas.paste(sub, (paste_x, paste_y))
-
-        if flip:
-            canvas = ImageOps.mirror(canvas)
-        if brightness != 1.0:
-            canvas = ImageEnhance.Brightness(canvas).enhance(brightness)
-        if contrast != 1.0:
-            canvas = ImageEnhance.Contrast(canvas).enhance(contrast)
-        if saturation != 1.0:
-            canvas = ImageEnhance.Color(canvas).enhance(saturation)
-
-        resized = canvas.resize((output_size, output_size), Image.BILINEAR)
-        return np.array(resized)
 
 
 def crop_bbox_to_tensor(image_path, bbox, jitter_dx=0.0, jitter_dy=0.0,
