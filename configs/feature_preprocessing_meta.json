@@ -1,0 +1,60 @@
+{
+  "fit_script": "scripts/fit_feature_preprocessing.py",
+  "source_features_dir": "data/processed/features",
+  "source_features_index_sha256": "0f7f3f3f553e9c2ac584b4e5350cb52df045b8d52214ee573f258a4c10d8e794",
+  "n_train_rows": 563952,
+  "seed": 20260827,
+  "representations": [
+    "eva02_pooled",
+    "eva02_meanpool",
+    "siglip2_pooled",
+    "siglip2_meanpool"
+  ],
+  "siglip_reps_pca1024": [
+    "siglip2_meanpool",
+    "siglip2_pooled"
+  ],
+  "pca896_rank": 896,
+  "pca1024_rank": 1024,
+  "formula": {
+    "x0": "L2-normalize(raw)",
+    "mean": "mean_train(x0)",
+    "std": "std_train(x0).clamp_min(1e-8)",
+    "P0": "x0",
+    "P1": "L2renorm(x0 - mean)",
+    "P2": "L2renorm((x0 - mean) / std)",
+    "P3": "L2renorm(PCA_project(x0, rank=1024))  # SigLIP reps only",
+    "P4": "L2renorm(PCA_project(x0, rank=896))"
+  },
+  "per_representation": {
+    "eva02_pooled": {
+      "dim": 1024,
+      "n_train": 563952,
+      "post_center_mean_abs_max": 3.9212203262195544e-08,
+      "pca896_orthonormality_max_abs_err": 1.1620577424764633e-06,
+      "pca1024_orthonormality_max_abs_err": null
+    },
+    "eva02_meanpool": {
+      "dim": 1024,
+      "n_train": 563952,
+      "post_center_mean_abs_max": 1.2229715906642014e-08,
+      "pca896_orthonormality_max_abs_err": 1.4472752809524536e-06,
+      "pca1024_orthonormality_max_abs_err": null
+    },
+    "siglip2_pooled": {
+      "dim": 1152,
+      "n_train": 563952,
+      "post_center_mean_abs_max": 9.307571602334974e-09,
+      "pca896_orthonormality_max_abs_err": 1.1771917343139648e-06,
+      "pca1024_orthonormality_max_abs_err": 1.1790543794631958e-06
+    },
+    "siglip2_meanpool": {
+      "dim": 1152,
+      "n_train": 563952,
+      "post_center_mean_abs_max": 2.6082844328811916e-08,
+      "pca896_orthonormality_max_abs_err": 9.5367431640625e-07,
+      "pca1024_orthonormality_max_abs_err": 9.5367431640625e-07
+    }
+  },
+  "timestamp": "2026-08-28T07:17:37"
+}
