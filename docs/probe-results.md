@@ -2,6 +2,19 @@
 
 Seed `20260827` used for all RNG (probe init/shuffling, PCA-free -- PCA is deterministic eigendecomposition, bootstrap resampling). Learning rate `0.001` was **not tuned** -- fixed across every config/wd combination; only weight decay was swept. AdamW, cosine LR decay, batch size 4096, 40 epochs, no class-balanced sampling.
 
+## Executive summary
+
+- **`eva02_pooled` is broken as a representation, not just weak** (F1(>=20) = 0.056, near-chance): a single channel (dim 170) holds >90% of the L2-normalized vector's energy, a known ViT high-norm "register"/outlier-token artifact in CLS-pooled output. `eva02_meanpool` does not have this problem and scores normally (0.759). Root-caused, not patched -- see "eva02_pooled: known-bad config, root-caused" below.
+- **Best two configs are statistically indistinguishable.** `siglip2_meanpool_pca1024` (F1(>=20)=0.809, CI [0.790, 0.825]) and `siglip2_pooled_pca1024` (F1(>=20)=0.804, CI [0.787, 0.818]) have overlapping 95% bootstrap CIs (resampled by source image, 1000 draws) -- **too close to call**. `siglip2_meanpool_pca1024` is used as the nominal pick for the confusion-matrix deep dive only because a single config had to be chosen, not because the measurement resolves a winner.
+- **PCA-to-1024d helped, not hurt**, for both SigLIP2 configs (0.794->0.804 pooled, 0.753->0.809 meanpool) -- the 1152d-vs-1024d parameter-count confound was not masking a real SigLIP2 advantage; renormalizing after PCA kept weight decay comparable across configs, and the ablation condition (PCA config scoring below its un-reduced counterpart) was never triggered.
+- **White foam group** (fishing_buoy_float, foam_buoy_float, anthropogenic_fragment, soft_float): top-1 acc 0.779 vs top-3(34-real) recall 0.961 -- a large gap, so forced whole-group emission would recover most of this group's loss. Of its errors, 48% stay internal to the group, 27% leak externally, 26% go to background -- not majority-internal, so the ceiling here is not purely label noise; a better head could still recover some of the external leakage.
+- **Bottle group** (plastic_bottle, non_pet_food_beverage_container, non_food_plastic_bottle): top-1 0.880, top-3 0.973 -- the strongest of the three groups.
+- **Container group** (disposable_food_container, foam_container, non_pet_food_container, non_food_plastic_container): top-1 0.640, top-3 0.887 -- the weakest of the three groups, and its errors are mostly external (75%) rather than internal (19%), meaning it's confused with classes outside the group, not just within it.
+- **fishing_gear <-> fish_trap_and_bait and non_food_plastic_container <-> fish_trap_and_bait: zero confusions in either direction** -- no evidence these pairs are being conflated.
+- **0 / 34 real classes have zero correct top-1 predictions.**
+- **Background**: precision 0.839, recall 0.963 -- recall is high and precision is somewhat lower, consistent with some real-object rows being swallowed into background (mild suppression, not runaway).
+- Learning rate (1e-3) was not tuned. All weight-decay sweeps converged (train loss still decreasing at the final epoch for every config/wd combination); edge-of-range extensions were run down to 1e-9 / up to 1.0 where the sweep floor/ceiling was initially optimal, and none remained ambiguous after extension.
+
 ## Data / join
 
 - `features_index.parquet` merged against `configs/crop_manifest.parquet` on `view_id`, all 569,797 rows compared on `category_id`, `split`, `kind`: **0 mismatches on all three columns.**
