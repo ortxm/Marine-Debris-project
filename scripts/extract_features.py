@@ -410,14 +410,15 @@ def open_output_array(path, dtype, shape, fresh):
 
 # -------------------------------------------------------------- pipeline --
 
-def run(mode, out_dir, num_workers, batch_size_override, min_views=None, allow_resume=True):
+def run(mode, out_dir, num_workers, batch_size_override, min_views=None, allow_resume=True,
+        manifest_path=MANIFEST_PATH):
     os.makedirs(out_dir, exist_ok=True)
     device = torch.device("cuda")
     setup_tf32()
 
-    log("loading manifest")
-    manifest_sha256 = sha256_file(MANIFEST_PATH)
-    df_full = pd.read_parquet(MANIFEST_PATH)
+    log(f"loading manifest from {manifest_path}")
+    manifest_sha256 = sha256_file(manifest_path)
+    df_full = pd.read_parquet(manifest_path)
     df, image_order, pos_by_image = build_index(df_full)
 
     if mode == "verify":
@@ -658,6 +659,11 @@ if __name__ == "__main__":
     ap = argparse.ArgumentParser()
     ap.add_argument("--mode", choices=["verify", "full"], default="verify")
     ap.add_argument("--out-dir", default=None)
+    ap.add_argument("--manifest", default=MANIFEST_PATH,
+                     help="Path to the crop manifest parquet to extract (default: "
+                          "configs/crop_manifest.parquet). Same schema/columns required "
+                          "(view_id, crop_id, kind, split, image_id, category_id, "
+                          "category_name, source_filename, square_cx/cy/side, jitter_*).")
     ap.add_argument("--num-workers", type=int, default=max(1, (os.cpu_count() or 2) // 2))
     ap.add_argument("--batch-size", type=int, default=None)
     ap.add_argument("--min-views", type=int, default=500)
@@ -676,4 +682,4 @@ if __name__ == "__main__":
     num_workers = 0 if args.mode == "verify" else args.num_workers
 
     run(args.mode, out_dir, num_workers, args.batch_size, min_views=args.min_views,
-        allow_resume=not args.no_resume)
+        allow_resume=not args.no_resume, manifest_path=args.manifest)
