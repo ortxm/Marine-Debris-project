@@ -1,5 +1,13 @@
 # Linear-probe backbone bake-off on cached frozen features
 
+> **SUPERSEDED: see `docs/probe-results-2.md`.** This run's backbone conclusion is confounded --
+> PCA-to-1024d was applied only to SigLIP (configs 5/6), not to EVA, so the SigLIP-vs-EVA comparison
+> here does not isolate backbone quality from preprocessing. `eva02_pooled`'s 0.056 collapse is also
+> now understood to be a preprocessing artifact (L2-normalization interacting with a high-norm outlier
+> channel), not a backbone characteristic -- see the v2 report for the fix and the corrected
+> conclusion. This file is kept as the unedited record of what was actually run; do not treat its
+> backbone ranking as current.
+
 Seed `20260827` used for all RNG (probe init/shuffling, PCA-free -- PCA is deterministic eigendecomposition, bootstrap resampling). Learning rate `0.001` was **not tuned** -- fixed across every config/wd combination; only weight decay was swept. AdamW, cosine LR decay, batch size 4096, 40 epochs, no class-balanced sampling.
 
 ## Executive summary
