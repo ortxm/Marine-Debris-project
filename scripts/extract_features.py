@@ -19,6 +19,18 @@ precision is plenty once you're just storing a finished embedding, and it
 halves disk/IO vs fp32). These are deliberately different dtypes for
 different reasons; do not collapse them to one.
 
+Checkpointing: the four .npy arrays are created at their FULL final size
+up front (np.lib.format.open_memmap) and filled in place row-by-row --
+never appended to, never rewritten from 0. After every GPU-batch flush,
+<out_dir>/_progress.json is atomically updated with rows_completed plus a
+fingerprint of the run config (manifest sha256, backbone strings, compute/
+storage dtype, batch size, mode, n_total). On startup, if that file exists
+and the fingerprint matches the current invocation, the run resumes from
+rows_completed by skipping already-completed views in the deterministic
+view order and reopening the arrays in r+ mode (no truncation). Any
+fingerprint mismatch is a hard refusal, not a silent overwrite -- pass
+--no-resume to force a clean start instead.
+
 Outputs (under --out-dir):
   features_eva02_pooled.npy      (N, 1024) float16 -- CLS token (prefix
                                   token 0 of forward_features; NOT timm's
@@ -38,10 +50,15 @@ Outputs (under --out-dir):
                                   pooling mechanism used for each
                                   backbone's "pooled" column is recorded in
                                   this file's parquet schema metadata.
+                                  Written upfront (before any compute), since
+                                  it's fully determined by the manifest.
+  _progress.json                 resume checkpoint (see above).
 """
 import os
 import sys
 import time
+import json
+import hashlib
 import argparse
 import threading
 import subprocess
@@ -71,6 +88,8 @@ SIGLIP_NAME = "vit_so400m_patch16_siglip_512.v2_webli"
 SIGLIP_RES = 512
 SIGLIP_DIM = 1152
 
+COMPUTE_DTYPE = "bfloat16"
+STORE_DTYPE_NAME = "float16"
 STORE_DTYPE = np.float16
 
 META_COLS = ["view_id", "crop_id", "kind", "split", "image_id",
@@ -109,24 +128,40 @@ def setup_tf32():
     log(f"TF32 after:  {after}")
 
 
+def sha256_file(path):
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        for chunk in iter(lambda: f.read(1 << 20), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
 # ---------------------------------------------------------------- dataset --
 
 class ImageGroupDataset(Dataset):
     """One item == one source image. Decodes once, returns every view's
-    crop for that image at both backbones' native resolutions."""
+    crop for that image at both backbones' native resolutions.
 
-    def __init__(self, df, image_keys, pos_by_image, decode_counter=None):
+    skip_first_n: on resume, the very first image in image_keys may be
+    partially done already -- skip that many of its (deterministically
+    ordered) view rows. Only ever applied to index 0."""
+
+    def __init__(self, df, image_keys, pos_by_image, decode_counter=None, skip_first_n=0):
         self.df = df
         self.image_keys = image_keys
         self.pos_by_image = pos_by_image
         self.decode_counter = decode_counter  # only meaningful with num_workers=0
+        self.skip_first_n = skip_first_n
 
     def __len__(self):
         return len(self.image_keys)
 
     def __getitem__(self, idx):
         key = self.image_keys[idx]
-        rows = self.df.iloc[self.pos_by_image[key]]
+        positions = self.pos_by_image[key]
+        if idx == 0 and self.skip_first_n:
+            positions = positions[self.skip_first_n:]
+        rows = self.df.iloc[positions]
         path = os.path.join(IMAGES_DIR, key)
 
         with Image.open(path) as im:
@@ -152,20 +187,16 @@ class ImageGroupDataset(Dataset):
                     output_size=SIGLIP_RES,
                 ))
 
-        meta = rows[META_COLS].copy()
-        meta["source_filename"] = key
         return {
             "eva": np.stack(eva_list, axis=0),
             "siglip": np.stack(siglip_list, axis=0),
-            "meta": meta,
         }
 
 
 def collate(batch):
     eva = np.concatenate([b["eva"] for b in batch], axis=0)
     siglip = np.concatenate([b["siglip"] for b in batch], axis=0)
-    meta = pd.concat([b["meta"] for b in batch], axis=0, ignore_index=True)
-    return {"eva": torch.from_numpy(eva), "siglip": torch.from_numpy(siglip), "meta": meta}
+    return {"eva": torch.from_numpy(eva), "siglip": torch.from_numpy(siglip)}
 
 
 def build_index(df):
@@ -174,6 +205,34 @@ def build_index(df):
     pos_by_image = {key: sub.index.to_numpy()
                     for key, sub in df.groupby("source_filename", sort=False)}
     return df, image_order, pos_by_image
+
+
+def build_full_index_df(df, image_order, pos_by_image):
+    """The complete, deterministic view-order metadata table for the given
+    image_order -- row i here <-> row i of the feature .npy arrays,
+    regardless of how much of the run has actually completed. Cheap (no
+    image I/O), so it's built and written once, upfront."""
+    chunks = []
+    for key in image_order:
+        rows = df.iloc[pos_by_image[key]][META_COLS].copy()
+        rows["source_filename"] = key
+        chunks.append(rows)
+    return pd.concat(chunks, ignore_index=True)
+
+
+def compute_resume_start(image_order, pos_by_image, resume_from):
+    """Returns (images_to_process, skip_first_n) such that processing those
+    images in order, skipping skip_first_n rows of the first one, covers
+    exactly views [resume_from, n_total) in the deterministic order."""
+    if resume_from == 0:
+        return image_order, 0
+    cum = 0
+    for i, key in enumerate(image_order):
+        sz = len(pos_by_image[key])
+        if cum + sz > resume_from:
+            return image_order[i:], resume_from - cum
+        cum += sz
+    return [], 0  # resume_from == n_total: already fully done
 
 
 # ------------------------------------------------------------- GPU utils --
@@ -214,11 +273,10 @@ def probe_batch_size(eva_model, siglip_model, device, spare_mib=4096.0):
     """Uses RESERVED memory (not allocated) as the fit criterion: allocated
     only counts live tensors and undercounts the caching allocator's actual
     footprint, which is what actually triggers OOM under fragmentation.
-    Backs off one candidate below the last that fit, as extra margin
-    against fragmentation carried over from probing many different shapes
-    in the same process. Forward passes run under the same bf16 autocast
-    as the real pipeline, since that's what actually determines activation
-    memory here."""
+    Binary-searches toward the requested spare margin, then backs off 10%
+    for fragmentation margin. Forward passes run under the same bf16
+    autocast as the real pipeline, since that's what actually determines
+    activation memory here."""
     total_mib = torch.cuda.get_device_properties(0).total_memory / (1024 ** 2)
     budget_bytes = (total_mib - spare_mib) * (1024 ** 2)
     log(f"probing batch size (bf16 autocast): {total_mib:.0f} MiB total, "
@@ -264,9 +322,6 @@ def probe_batch_size(eva_model, siglip_model, device, spare_mib=4096.0):
             hi = b
             break
 
-    # binary-search refine between the largest fitting coarse candidate (lo)
-    # and the smallest failing one (hi), to land close to the requested
-    # spare margin instead of the coarse doubling steps
     if hi is not None:
         while hi - lo > 8:
             mid = ((lo + hi) // 2 // 8) * 8
@@ -278,10 +333,6 @@ def probe_batch_size(eva_model, siglip_model, device, spare_mib=4096.0):
             else:
                 hi = mid
 
-    # back off 10% from the binary-search boundary as margin against
-    # fragmentation carried over from probing many different shapes in the
-    # same process (the real run only ever allocates ONE shape, repeatedly,
-    # so it won't fragment the way this multi-shape probe does)
     best = max(candidates[0], (int(lo * 0.9) // 8) * 8)
     best_peak_mib = lo_peak / 1024 ** 2 if lo_peak is not None else None
 
@@ -291,14 +342,81 @@ def probe_batch_size(eva_model, siglip_model, device, spare_mib=4096.0):
     return best
 
 
+# ---------------------------------------------------------- checkpointing --
+
+def write_progress(progress_path, config, rows_completed):
+    payload = dict(config)
+    payload["rows_completed"] = rows_completed
+    payload["timestamp"] = time.strftime("%Y-%m-%dT%H:%M:%S")
+    tmp = progress_path + ".tmp"
+    with open(tmp, "w") as f:
+        json.dump(payload, f, indent=2)
+    os.replace(tmp, progress_path)  # atomic on POSIX -- never a half-written file
+
+
+def resolve_resume(progress_path, current_config, allow_resume, batch_was_explicit):
+    """Returns (resume_from, effective_config). Raises SystemExit with a
+    clear reason on any config mismatch -- never silently mixes configs
+    across a resume."""
+    if not allow_resume or not os.path.exists(progress_path):
+        return 0, current_config
+
+    with open(progress_path) as f:
+        prior = json.load(f)
+
+    effective = dict(current_config)
+    if not batch_was_explicit:
+        # batch size wasn't pinned by the caller for this invocation -- adopt
+        # the prior run's batch size rather than whatever fresh probing found,
+        # so probe noise across runs can't masquerade as a real config change
+        effective["gpu_batch"] = prior.get("gpu_batch")
+
+    check_keys = ["eva_model", "siglip_model", "compute_dtype", "store_dtype",
+                  "mode", "n_total", "manifest_sha256", "gpu_batch"]
+    mismatches = [
+        f"{k}: prior={prior.get(k)!r} current={effective.get(k)!r}"
+        for k in check_keys if prior.get(k) != effective.get(k)
+    ]
+    if mismatches:
+        raise SystemExit(
+            "REFUSING TO RESUME -- config in " + progress_path + " does not match "
+            "this invocation:\n  " + "\n  ".join(mismatches) +
+            "\nPass --no-resume to force a clean start (this overwrites existing output)."
+        )
+
+    rows_completed = prior["rows_completed"]
+    if rows_completed < 0 or rows_completed > current_config["n_total"]:
+        raise SystemExit(
+            f"REFUSING TO RESUME -- {progress_path} has rows_completed="
+            f"{rows_completed}, out of range for n_total={current_config['n_total']}."
+        )
+    log(f"RESUMING from row {rows_completed}/{current_config['n_total']} "
+        f"(progress file config matched)")
+    return rows_completed, effective
+
+
+def open_output_array(path, dtype, shape, fresh):
+    if fresh:
+        return np.lib.format.open_memmap(path, mode="w+", dtype=dtype, shape=shape)
+    if not os.path.exists(path):
+        raise SystemExit(f"REFUSING TO RESUME -- expected existing array at {path}, "
+                          f"but it's missing.")
+    arr = np.lib.format.open_memmap(path, mode="r+")
+    if tuple(arr.shape) != tuple(shape) or arr.dtype != np.dtype(dtype):
+        raise SystemExit(f"REFUSING TO RESUME -- {path} has shape/dtype "
+                          f"{arr.shape}/{arr.dtype}, expected {shape}/{np.dtype(dtype)}.")
+    return arr
+
+
 # -------------------------------------------------------------- pipeline --
 
-def run(mode, out_dir, num_workers, batch_size_override, min_views=None):
+def run(mode, out_dir, num_workers, batch_size_override, min_views=None, allow_resume=True):
     os.makedirs(out_dir, exist_ok=True)
     device = torch.device("cuda")
     setup_tf32()
 
     log("loading manifest")
+    manifest_sha256 = sha256_file(MANIFEST_PATH)
     df_full = pd.read_parquet(MANIFEST_PATH)
     df, image_order, pos_by_image = build_index(df_full)
 
@@ -325,30 +443,85 @@ def run(mode, out_dir, num_workers, batch_size_override, min_views=None):
     siglip_mean = torch.tensor(siglip_cfg["mean"], device=device).view(1, 3, 1, 1)
     siglip_std = torch.tensor(siglip_cfg["std"], device=device).view(1, 3, 1, 1)
 
-    if batch_size_override:
+    batch_was_explicit = batch_size_override is not None
+    if batch_was_explicit:
         gpu_batch = batch_size_override
         log(f"using user-specified batch size: {gpu_batch}")
     else:
         gpu_batch = probe_batch_size(eva_model, siglip_model, device)
     gpu_batch = min(gpu_batch, max(n_total, 1))
 
-    decode_counter = [0] if (mode == "verify" and num_workers == 0) else None
-    dataset = ImageGroupDataset(df, image_order, pos_by_image, decode_counter=decode_counter)
-    loader = DataLoader(
-        dataset, batch_size=2, shuffle=False, num_workers=num_workers,
-        collate_fn=collate, pin_memory=False,
-        persistent_workers=(num_workers > 0),
-    )
+    current_config = {
+        "eva_model": EVA_NAME, "siglip_model": SIGLIP_NAME,
+        "compute_dtype": COMPUTE_DTYPE, "store_dtype": STORE_DTYPE_NAME,
+        "gpu_batch": gpu_batch, "mode": mode, "n_total": n_total,
+        "manifest_sha256": manifest_sha256,
+    }
+    progress_path = os.path.join(out_dir, "_progress.json")
+    resume_from, current_config = resolve_resume(
+        progress_path, current_config, allow_resume, batch_was_explicit)
+    gpu_batch = current_config["gpu_batch"]
+    fresh = resume_from == 0
+
+    if not allow_resume and os.path.exists(progress_path):
+        log("--no-resume given: ignoring existing _progress.json, starting clean")
+
+    # index parquet is fully determined by (df, image_order) alone -- no
+    # compute needed, so write it upfront, before entering the GPU loop
+    index_path = os.path.join(out_dir, "features_index.parquet")
+    if fresh or not os.path.exists(index_path):
+        index_df = build_full_index_df(df, image_order, pos_by_image)
+        assert len(index_df) == n_total
+        table = pa.Table.from_pandas(index_df, preserve_index=False)
+        custom_meta = {
+            b"eva02_model": EVA_NAME.encode(),
+            b"eva02_native_resolution": str(EVA_RES).encode(),
+            b"eva02_embed_dim": str(EVA_DIM).encode(),
+            b"eva02_pooled_mechanism": b"cls_token: raw prefix token 0 of forward_features "
+                                        b"(NOT timm forward_head, whose default head config "
+                                        b"for this checkpoint is avg-pool, not CLS)",
+            b"eva02_meanpool_mechanism": b"mean over the 1024 patch tokens, CLS/prefix token excluded",
+            b"siglip2_model": SIGLIP_NAME.encode(),
+            b"siglip2_native_resolution": str(SIGLIP_RES).encode(),
+            b"siglip2_embed_dim": str(SIGLIP_DIM).encode(),
+            b"siglip2_pooled_mechanism": b"map_attention_pool: model.forward_head(feats, pre_logits=True), "
+                                           b"the pretrained MAP (multihead attention pooling) head; "
+                                           b"SigLIP2 has no CLS token",
+            b"siglip2_meanpool_mechanism": b"mean over the 1024 patch tokens (no prefix tokens present)",
+            b"compute_dtype": COMPUTE_DTYPE.encode(),
+            b"store_dtype": STORE_DTYPE_NAME.encode(),
+            b"gpu_batch_size": str(gpu_batch).encode(),
+        }
+        existing = table.schema.metadata or {}
+        table = table.replace_schema_metadata({**existing, **custom_meta})
+        pq.write_table(table, index_path)
+        log(f"wrote index parquet ({n_total} rows) to {index_path}")
 
     eva_pooled_path = os.path.join(out_dir, "features_eva02_pooled.npy")
     eva_meanpool_path = os.path.join(out_dir, "features_eva02_meanpool.npy")
     siglip_pooled_path = os.path.join(out_dir, "features_siglip2_pooled.npy")
     siglip_meanpool_path = os.path.join(out_dir, "features_siglip2_meanpool.npy")
 
-    eva_pooled_mm = np.lib.format.open_memmap(eva_pooled_path, mode="w+", dtype=STORE_DTYPE, shape=(n_total, EVA_DIM))
-    eva_meanpool_mm = np.lib.format.open_memmap(eva_meanpool_path, mode="w+", dtype=STORE_DTYPE, shape=(n_total, EVA_DIM))
-    siglip_pooled_mm = np.lib.format.open_memmap(siglip_pooled_path, mode="w+", dtype=STORE_DTYPE, shape=(n_total, SIGLIP_DIM))
-    siglip_meanpool_mm = np.lib.format.open_memmap(siglip_meanpool_path, mode="w+", dtype=STORE_DTYPE, shape=(n_total, SIGLIP_DIM))
+    eva_pooled_mm = open_output_array(eva_pooled_path, STORE_DTYPE, (n_total, EVA_DIM), fresh)
+    eva_meanpool_mm = open_output_array(eva_meanpool_path, STORE_DTYPE, (n_total, EVA_DIM), fresh)
+    siglip_pooled_mm = open_output_array(siglip_pooled_path, STORE_DTYPE, (n_total, SIGLIP_DIM), fresh)
+    siglip_meanpool_mm = open_output_array(siglip_meanpool_path, STORE_DTYPE, (n_total, SIGLIP_DIM), fresh)
+
+    if resume_from >= n_total:
+        log(f"nothing to do: rows_completed={resume_from} already == n_total={n_total}")
+        return {"n_total": n_total, "gpu_batch": gpu_batch, "elapsed_total": 0.0,
+                "resumed_from": resume_from, "already_done": True}
+
+    run_image_order, skip_first_n = compute_resume_start(image_order, pos_by_image, resume_from)
+
+    decode_counter = [0] if (mode == "verify" and num_workers == 0) else None
+    dataset = ImageGroupDataset(df, run_image_order, pos_by_image,
+                                 decode_counter=decode_counter, skip_first_n=skip_first_n)
+    loader = DataLoader(
+        dataset, batch_size=2, shuffle=False, num_workers=num_workers,
+        collate_fn=collate, pin_memory=False,
+        persistent_workers=(num_workers > 0),
+    )
 
     eva_peak = [0]
     siglip_peak = [0]
@@ -395,42 +568,36 @@ def run(mode, out_dir, num_workers, batch_size_override, min_views=None):
     monitor.start()
     t_start = time.time()
 
-    pending_eva, pending_siglip, pending_meta, pending_n = [], [], [], 0
-    write_ptr = 0
-    meta_out_chunks = []
-    n_seen = 0
+    pending_eva, pending_siglip, pending_n = [], [], 0
+    write_ptr = resume_from
+    n_seen = resume_from
     log_every = max(1, n_total // 20)
-    next_log = log_every
+    next_log = ((n_seen // log_every) + 1) * log_every
 
     for batch in loader:
         pending_eva.append(batch["eva"])
         pending_siglip.append(batch["siglip"])
-        pending_meta.append(batch["meta"])
         pending_n += batch["eva"].shape[0]
 
         while pending_n >= gpu_batch:
             eva_cat = torch.cat(pending_eva, dim=0)
             siglip_cat = torch.cat(pending_siglip, dim=0)
-            meta_cat = pd.concat(pending_meta, ignore_index=True)
 
             eva_take, eva_rest = eva_cat[:gpu_batch], eva_cat[gpu_batch:]
             siglip_take, siglip_rest = siglip_cat[:gpu_batch], siglip_cat[gpu_batch:]
-            meta_take = meta_cat.iloc[:gpu_batch].reset_index(drop=True)
-            meta_rest = meta_cat.iloc[gpu_batch:].reset_index(drop=True)
 
             process_and_write(eva_take, siglip_take, write_ptr)
-            meta_out_chunks.append(meta_take)
             write_ptr += eva_take.shape[0]
             n_seen += eva_take.shape[0]
+            write_progress(progress_path, current_config, write_ptr)
 
             pending_eva = [eva_rest] if eva_rest.shape[0] > 0 else []
             pending_siglip = [siglip_rest] if siglip_rest.shape[0] > 0 else []
-            pending_meta = [meta_rest] if len(meta_rest) > 0 else []
             pending_n = eva_rest.shape[0]
 
             if n_seen >= next_log:
                 elapsed = time.time() - t_start
-                rate = n_seen / elapsed
+                rate = (n_seen - resume_from) / elapsed
                 log(f"  {n_seen}/{n_total} views ({100*n_seen/n_total:.1f}%) "
                     f"elapsed={elapsed:.0f}s rate={rate:.1f} views/s "
                     f"gpu_util_mean_so_far={monitor.mean():.0f}%")
@@ -439,11 +606,10 @@ def run(mode, out_dir, num_workers, batch_size_override, min_views=None):
     if pending_n > 0:
         eva_cat = torch.cat(pending_eva, dim=0)
         siglip_cat = torch.cat(pending_siglip, dim=0)
-        meta_cat = pd.concat(pending_meta, ignore_index=True)
         process_and_write(eva_cat, siglip_cat, write_ptr)
-        meta_out_chunks.append(meta_cat)
         write_ptr += eva_cat.shape[0]
         n_seen += eva_cat.shape[0]
+        write_progress(progress_path, current_config, write_ptr)
 
     monitor.stop()
     elapsed_total = time.time() - t_start
@@ -452,32 +618,9 @@ def run(mode, out_dir, num_workers, batch_size_override, min_views=None):
     eva_pooled_mm.flush(); eva_meanpool_mm.flush()
     siglip_pooled_mm.flush(); siglip_meanpool_mm.flush()
 
-    index_df = pd.concat(meta_out_chunks, ignore_index=True)
-    assert len(index_df) == n_total
-    index_path = os.path.join(out_dir, "features_index.parquet")
-    table = pa.Table.from_pandas(index_df, preserve_index=False)
-    custom_meta = {
-        b"eva02_model": EVA_NAME.encode(),
-        b"eva02_native_resolution": str(EVA_RES).encode(),
-        b"eva02_embed_dim": str(EVA_DIM).encode(),
-        b"eva02_pooled_mechanism": b"cls_token: raw prefix token 0 of forward_features "
-                                    b"(NOT timm forward_head, whose default head config "
-                                    b"for this checkpoint is avg-pool, not CLS)",
-        b"eva02_meanpool_mechanism": b"mean over the 1024 patch tokens, CLS/prefix token excluded",
-        b"siglip2_model": SIGLIP_NAME.encode(),
-        b"siglip2_native_resolution": str(SIGLIP_RES).encode(),
-        b"siglip2_embed_dim": str(SIGLIP_DIM).encode(),
-        b"siglip2_pooled_mechanism": b"map_attention_pool: model.forward_head(feats, pre_logits=True), "
-                                       b"the pretrained MAP (multihead attention pooling) head; "
-                                       b"SigLIP2 has no CLS token",
-        b"siglip2_meanpool_mechanism": b"mean over the 1024 patch tokens (no prefix tokens present)",
-        b"gpu_batch_size": str(gpu_batch).encode(),
-    }
-    existing = table.schema.metadata or {}
-    table = table.replace_schema_metadata({**existing, **custom_meta})
-    pq.write_table(table, index_path)
-
     def stats(s, ssq, n):
+        if n == 0:
+            return float("nan"), float("nan")
         mean = s / n
         var = max(0.0, ssq / n - mean ** 2)
         return mean, var ** 0.5
@@ -486,25 +629,28 @@ def run(mode, out_dir, num_workers, batch_size_override, min_views=None):
     siglip_norm_mean, siglip_norm_std = stats(siglip_norm_sum, siglip_norm_sumsq, siglip_norm_n)
 
     log("=" * 100)
-    log(f"DONE mode={mode} n_views={n_total} gpu_batch={gpu_batch} num_workers={num_workers}")
-    log(f"wall clock: {elapsed_total:.1f}s ({n_total/elapsed_total:.1f} views/s combined both backbones)")
+    log(f"DONE mode={mode} n_views={n_total} gpu_batch={gpu_batch} num_workers={num_workers} "
+        f"resumed_from={resume_from}")
+    log(f"wall clock (this invocation): {elapsed_total:.1f}s "
+        f"({(n_total - resume_from)/elapsed_total:.1f} views/s combined both backbones)")
     log(f"mean GPU utilization: {monitor.mean():.1f}%  (n_samples={len(monitor.samples)})")
     log(f"EVA-02   peak VRAM: {eva_peak[0]/1024**2:.1f} MiB | pooled-norm mean/std: {eva_norm_mean:.3f} / {eva_norm_std:.3f}")
     log(f"SigLIP2  peak VRAM: {siglip_peak[0]/1024**2:.1f} MiB | pooled-norm mean/std: {siglip_norm_mean:.3f} / {siglip_norm_std:.3f}")
     log(f"outputs written to: {out_dir}")
 
     if decode_counter is not None:
-        log(f"decode-once check: Image.open() calls={decode_counter[0]} vs unique images touched={len(image_order)} "
-            f"-> {'OK' if decode_counter[0] == len(image_order) else 'MISMATCH'}")
+        log(f"decode-once check: Image.open() calls={decode_counter[0]} vs unique images touched={len(run_image_order)} "
+            f"-> {'OK' if decode_counter[0] == len(run_image_order) else 'MISMATCH'}")
 
     return {
         "n_total": n_total, "gpu_batch": gpu_batch, "elapsed_total": elapsed_total,
+        "resumed_from": resume_from,
         "gpu_util_mean": monitor.mean(),
         "eva_peak_mib": eva_peak[0] / 1024 ** 2, "siglip_peak_mib": siglip_peak[0] / 1024 ** 2,
         "eva_norm_mean": eva_norm_mean, "eva_norm_std": eva_norm_std,
         "siglip_norm_mean": siglip_norm_mean, "siglip_norm_std": siglip_norm_std,
         "decode_calls": decode_counter[0] if decode_counter is not None else None,
-        "unique_images": len(image_order),
+        "unique_images": len(run_image_order),
     }
 
 
@@ -515,6 +661,9 @@ if __name__ == "__main__":
     ap.add_argument("--num-workers", type=int, default=max(1, (os.cpu_count() or 2) // 2))
     ap.add_argument("--batch-size", type=int, default=None)
     ap.add_argument("--min-views", type=int, default=500)
+    ap.add_argument("--no-resume", action="store_true",
+                     help="Force a clean start, ignoring any existing _progress.json "
+                          "(overwrites existing output arrays).")
     args = ap.parse_args()
 
     default_out = "/root/project/data/processed/features_verify" if args.mode == "verify" \
@@ -526,4 +675,5 @@ if __name__ == "__main__":
     # share it with the main process.
     num_workers = 0 if args.mode == "verify" else args.num_workers
 
-    run(args.mode, out_dir, num_workers, args.batch_size, min_views=args.min_views)
+    run(args.mode, out_dir, num_workers, args.batch_size, min_views=args.min_views,
+        allow_resume=not args.no_resume)

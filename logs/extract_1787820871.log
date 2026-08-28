@@ -1,0 +1,33 @@
+[08:54:59] TF32 before: {'matmul.allow_tf32': False, 'cudnn.allow_tf32': True, 'matmul.fp32_precision': 'none', 'cudnn.fp32_precision': 'none'}
+[08:54:59] TF32 after:  {'matmul.allow_tf32': True, 'cudnn.allow_tf32': True, 'matmul.fp32_precision': 'tf32', 'cudnn.fp32_precision': 'tf32'}
+[08:54:59] loading manifest
+[08:55:00] loading models: eva02_large_patch14_448.mim_m38m_ft_in22k / vit_so400m_patch16_siglip_512.v2_webli
+Warning: You are sending unauthenticated requests to the HF Hub. Please set a HF_TOKEN to enable higher rate limits and faster downloads.
+[08:55:08] using user-specified batch size: 296
+[08:56:20] wrote index parquet (569797 rows) to /root/project/data/processed/features/features_index.parquet
+[09:06:23]   28712/569797 views (5.0%) elapsed=604s rate=47.6 views/s gpu_util_mean_so_far=97%
+[09:16:14]   57128/569797 views (10.0%) elapsed=1194s rate=47.8 views/s gpu_util_mean_so_far=97%
+[09:26:05]   85544/569797 views (15.0%) elapsed=1785s rate=47.9 views/s gpu_util_mean_so_far=98%
+[09:35:56]   113960/569797 views (20.0%) elapsed=2376s rate=48.0 views/s gpu_util_mean_so_far=98%
+[09:45:54]   142672/569797 views (25.0%) elapsed=2974s rate=48.0 views/s gpu_util_mean_so_far=98%
+[09:55:45]   171088/569797 views (30.0%) elapsed=3565s rate=48.0 views/s gpu_util_mean_so_far=98%
+[10:05:35]   199504/569797 views (35.0%) elapsed=4156s rate=48.0 views/s gpu_util_mean_so_far=98%
+[10:15:26]   227920/569797 views (40.0%) elapsed=4746s rate=48.0 views/s gpu_util_mean_so_far=98%
+[10:25:23]   256632/569797 views (45.0%) elapsed=5343s rate=48.0 views/s gpu_util_mean_so_far=98%
+[10:35:30]   285048/569797 views (50.0%) elapsed=5950s rate=47.9 views/s gpu_util_mean_so_far=98%
+[10:45:51]   313464/569797 views (55.0%) elapsed=6571s rate=47.7 views/s gpu_util_mean_so_far=97%
+[10:55:44]   341880/569797 views (60.0%) elapsed=7164s rate=47.7 views/s gpu_util_mean_so_far=97%
+[11:05:56]   370592/569797 views (65.0%) elapsed=7776s rate=47.7 views/s gpu_util_mean_so_far=97%
+[11:15:49]   399008/569797 views (70.0%) elapsed=8369s rate=47.7 views/s gpu_util_mean_so_far=97%
+[11:25:42]   427424/569797 views (75.0%) elapsed=8962s rate=47.7 views/s gpu_util_mean_so_far=97%
+[11:35:36]   455840/569797 views (80.0%) elapsed=9556s rate=47.7 views/s gpu_util_mean_so_far=97%
+[11:45:39]   484552/569797 views (85.0%) elapsed=10159s rate=47.7 views/s gpu_util_mean_so_far=97%
+[11:55:55]   512968/569797 views (90.0%) elapsed=10775s rate=47.6 views/s gpu_util_mean_so_far=97%
+[12:05:51]   541384/569797 views (95.0%) elapsed=11372s rate=47.6 views/s gpu_util_mean_so_far=97%
+[12:15:43] ====================================================================================================
+[12:15:43] DONE mode=full n_views=569797 gpu_batch=296 num_workers=10 resumed_from=0
+[12:15:43] wall clock (this invocation): 11963.4s (47.6 views/s combined both backbones)
+[12:15:43] mean GPU utilization: 97.2%  (n_samples=11634)
+[12:15:43] EVA-02   peak VRAM: 17092.9 MiB | pooled-norm mean/std: 1013.711 / 23.511
+[12:15:43] SigLIP2  peak VRAM: 14773.5 MiB | pooled-norm mean/std: 16.806 / 1.046
+[12:15:43] outputs written to: /root/project/data/processed/features
