@@ -26,6 +26,27 @@ reported, nothing picked silently.
   siglip2_meanpool__P3  wd=1e-5  lr=1e-3             (expected F1(>=20)=0.8242)
   eva02_meanpool__P4    wd=1e-2  lr in {3e-4,1e-3,3e-3}  (no prior 200ep number)
 
+NOISE FLOOR: Gate A has no batch-composition variable (same cached features,
+same seed, same hyperparameters as the runs docs/probe-results-2.md's numbers
+came from; frozen-vs-inline preprocessing was already verified at 1.08e-05).
+The only real source of variance is cuDNN nondeterminism in the probe's own
+matmuls, expected far below the 0.002 hard-failure tolerance. 0.002 stays the
+stop condition, but every run's SIGNED deviation from its docs value is also
+printed and logged, and anything beyond 0.0005 is flagged as worth explaining
+-- the tiebreak this whole run exists to settle (0.8163 vs 0.8242) is a 0.0079
+gap, so the noise floor itself is load-bearing, not just whether it clears a
+bar four times larger than the effect.
+
+eva02_meanpool__P4 pairs a 40-epoch-grid wd (1e-2) with a fresh 200-epoch lr
+sweep -- that (wd, lr) combination was never jointly tested, unlike the other
+two configs whose wd and lr were both chosen at 200 epochs. wd is NOT swept
+here: weight decay showed no measurable effect across five decades in the
+original 40-epoch grid runs (docs/probe-results-2.md's per-config wd sweeps),
+so wd=1e-2 is carried over as an explicit assumption, not re-derived. This is
+the cross-backbone robustness control and its result needs to be clean, so
+the assumption is stated plainly in both the console output and results.json
+rather than left implicit.
+
 Outputs:
   data/processed/gate_a_probes/<cfg>__lr<lr>.pt        state_dict per run
   data/processed/gate_a_probes/gate_a_results.json     full metrics + repro check
@@ -57,15 +78,25 @@ BACKGROUND_LABEL = 34
 N_CLASSES = 35
 BATCH_SIZE = 4096
 EPOCHS = 200
-REPRO_TOLERANCE = 0.002  # same bar Gate B uses for its own agreement check
+REPRO_TOLERANCE = 0.002    # hard failure bar -- stop-and-report if exceeded
+REPRO_WARN_THRESHOLD = 0.0005  # softer bar -- flag as worth explaining, not fatal
 
 CONFIGS = {
     "siglip2_pooled__P2": dict(
-        rep="siglip2_pooled", preproc="P2", wd=1e-5, lrs=[3e-4], expected_f1=0.8163),
+        rep="siglip2_pooled", preproc="P2", wd=1e-5, lrs=[3e-4], expected_f1=0.8163,
+        wd_assumption=None),
     "siglip2_meanpool__P3": dict(
-        rep="siglip2_meanpool", preproc="P3", wd=1e-5, lrs=[1e-3], expected_f1=0.8242),
+        rep="siglip2_meanpool", preproc="P3", wd=1e-5, lrs=[1e-3], expected_f1=0.8242,
+        wd_assumption=None),
     "eva02_meanpool__P4": dict(
-        rep="eva02_meanpool", preproc="P4", wd=1e-2, lrs=[3e-4, 1e-3, 3e-3], expected_f1=None),
+        rep="eva02_meanpool", preproc="P4", wd=1e-2, lrs=[3e-4, 1e-3, 3e-3], expected_f1=None,
+        wd_assumption=(
+            "wd=1e-2 is the 40-epoch-grid best for this config, carried over UNSWEPT at "
+            "200 epochs -- this (wd, lr) combination was never jointly tested before. Not "
+            "re-derived because wd showed no measurable effect across five decades in the "
+            "original 40-epoch sweeps (docs/probe-results-2.md). Stated explicitly so this "
+            "config's outcome -- the cross-backbone robustness control -- is not later "
+            "attributed to a hyperparameter artifact.")),
 }
 
 
@@ -146,7 +177,10 @@ def main():
 
     for cfg_name, spec in CONFIGS.items():
         rep, preproc, wd = spec["rep"], spec["preproc"], spec["wd"]
+        expected = spec["expected_f1"]
         log(f"=== {cfg_name} (rep={rep} preproc={preproc} wd={wd:g}) ===")
+        if spec["wd_assumption"]:
+            log(f"  WD ASSUMPTION: {spec['wd_assumption']}")
 
         X_train_raw = load_split_features(rep, train_mask)
         X_val_raw = load_split_features(rep, val_mask)
@@ -157,6 +191,7 @@ def main():
         torch.cuda.empty_cache()
 
         cfg_results = {}
+        cfg_repro_pass = True
         for lr in spec["lrs"]:
             t0 = time.time()
             model, logits_val, epoch_losses = train_probe(
@@ -164,8 +199,23 @@ def main():
             dt = time.time() - t0
             f1 = compute_f1_ge20(logits_val, y_val_np, classes_ge20)
             decreasing = epoch_losses[-1] < epoch_losses[-2]
-            log(f"  lr={lr:g} wd={wd:g} epochs={EPOCHS} F1(>=20)={f1:.4f} "
-                f"final_loss={epoch_losses[-1]:.4f} decreasing_at_end={decreasing} time={dt:.1f}s")
+
+            run_repro_pass = None
+            deviation = None
+            if expected is not None:
+                deviation = f1 - expected  # signed
+                run_repro_pass = abs(deviation) <= REPRO_TOLERANCE
+                cfg_repro_pass = cfg_repro_pass and run_repro_pass
+                warn = " *** DEVIATION > 0.0005, worth explaining ***" \
+                    if abs(deviation) > REPRO_WARN_THRESHOLD else ""
+                log(f"  lr={lr:g} wd={wd:g} epochs={EPOCHS} F1(>=20)={f1:.4f} "
+                    f"vs docs={expected:.4f} signed_dev={deviation:+.4f} "
+                    f"({'PASS' if run_repro_pass else 'FAIL'} @ tol={REPRO_TOLERANCE}){warn} "
+                    f"final_loss={epoch_losses[-1]:.4f} decreasing_at_end={decreasing} time={dt:.1f}s")
+            else:
+                log(f"  lr={lr:g} wd={wd:g} epochs={EPOCHS} F1(>=20)={f1:.4f} "
+                    f"(no docs baseline to compare) final_loss={epoch_losses[-1]:.4f} "
+                    f"decreasing_at_end={decreasing} time={dt:.1f}s")
 
             ckpt_path = OUT_DIR / f"{cfg_name}__lr{lr:g}.pt"
             torch.save({
@@ -177,24 +227,22 @@ def main():
 
             cfg_results[lr] = dict(f1_ge20=f1, final_loss=epoch_losses[-1],
                                     loss_decreasing=decreasing, time_s=dt,
+                                    signed_deviation=deviation, repro_pass=run_repro_pass,
                                     checkpoint=str(ckpt_path.relative_to(ROOT)))
 
         best_lr = max(cfg_results, key=lambda lr: cfg_results[lr]["f1_ge20"])
         best_f1 = cfg_results[best_lr]["f1_ge20"]
-        expected = spec["expected_f1"]
-        repro_pass = None
+        repro_pass = cfg_repro_pass if expected is not None else None
         if expected is not None:
-            diff = abs(best_f1 - expected)
-            repro_pass = diff <= REPRO_TOLERANCE
             all_pass = all_pass and repro_pass
-            log(f"  REPRODUCTION CHECK: got {best_f1:.4f} vs expected {expected:.4f} "
-                f"(diff={diff:.4f}, tol={REPRO_TOLERANCE}) -> {'PASS' if repro_pass else 'FAIL'}")
+            log(f"  REPRODUCTION CHECK ({cfg_name}, all lrs): "
+                f"{'PASS' if repro_pass else 'FAIL'}")
         else:
             log(f"  no prior 200-epoch number for {cfg_name} -- nothing to reproduce, "
                 f"selected best lr={best_lr:g} F1(>=20)={best_f1:.4f} for downstream use")
 
         results[cfg_name] = dict(
-            rep=rep, preproc=preproc, wd=wd,
+            rep=rep, preproc=preproc, wd=wd, wd_assumption=spec["wd_assumption"],
             lr_sweep=cfg_results, best_lr=best_lr, best_f1_ge20=best_f1,
             expected_f1_ge20=expected, repro_pass=repro_pass,
         )
@@ -210,6 +258,12 @@ def main():
         flag = "" if r["repro_pass"] is None else (" [PASS]" if r["repro_pass"] else " [FAIL]")
         print(f"  {cfg_name:24s} best_lr={r['best_lr']:g} F1(>=20)={r['best_f1_ge20']:.4f}"
               f"{flag}")
+        for lr, run in r["lr_sweep"].items():
+            if run["signed_deviation"] is not None:
+                warn = " (worth explaining)" if abs(run["signed_deviation"]) > REPRO_WARN_THRESHOLD else ""
+                print(f"      lr={lr:g}: signed_dev={run['signed_deviation']:+.4f}{warn}")
+        if r["wd_assumption"]:
+            print(f"      WD ASSUMPTION: {r['wd_assumption']}")
 
     if not all_pass:
         print("\nSTOP: at least one reproduction check FAILED -- retrain is not "
