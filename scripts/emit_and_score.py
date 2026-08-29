@@ -64,7 +64,7 @@ FORCED_GROUPS = {
     "old_4": {15, 22, 26, 28},
     "new_6": {15, 22, 26, 28, 29, 19},
 }
-K_SATURATION_THRESHOLD = 0.0005  # marginal macro_map_all gain below this = saturated
+K_SATURATION_THRESHOLD = 0.0005  # marginal AP@50 (mAP_all) gain below this = saturated
 
 
 def load_probe(cfg_name):
@@ -176,26 +176,43 @@ def gate_0c(gt_dict):
     with open(out_path) as f:
         loaded = json.load(f)
 
-    result = evaluate_report(gt_dict, loaded, title="Gate 0c (library call)", show_iou50=False)
+    result = evaluate_report(gt_dict, loaded, title="Gate 0c (library call)", show_iou50=True)
 
-    print("\n--- cross-check: same predictions file through evaluate.py's CLI ---")
+    print("\n--- cross-check: same predictions file through evaluate.py's CLI (--iou50-only) ---")
     cli = subprocess.run(
         [sys.executable, str(ROOT / "scripts/evaluate.py"),
-         "--predictions", str(out_path)],
+         "--predictions", str(out_path), "--iou50-only"],
         capture_output=True, text=True, cwd=str(ROOT),
     )
     if cli.returncode != 0:
         print("CLI FAILED, stderr tail:", cli.stderr[-500:])
-    cli_macro = None
+    cli_ap5095, cli_ap50 = None, None
     for line in cli.stdout.splitlines():
         if line.startswith("macro mAP (all"):
-            cli_macro = float(line.split(":")[-1].strip())
-    agree = cli_macro is not None and abs(cli_macro - result["macro_map_all"]) < 1e-6
-    print(f"CLI macro_map_all={cli_macro}  library macro_map_all={result['macro_map_all']}  "
-          f"agree={agree}")
+            cli_ap5095 = float(line.split(":")[-1].strip())
+        if line.startswith("macro AP@50"):
+            cli_ap50 = float(line.split(":")[-1].strip())
+    agree_ap5095 = cli_ap5095 is not None and abs(cli_ap5095 - result["macro_map_all"]) < 1e-6
+    agree_ap50 = cli_ap50 is not None and abs(cli_ap50 - result["macro_ap50_all"]) < 1e-6
+    print(f"AP@[.50:.95]: CLI={cli_ap5095}  library={result['macro_map_all']:.4f}  agree={agree_ap5095}")
+    print(f"AP@50       : CLI={cli_ap50}  library={result['macro_ap50_all']:.4f}  agree={agree_ap50}")
 
-    passed = abs(result["macro_map_all"] - 1.0) < 1e-6 and agree
-    print(f"\nGATE 0c: {'PASS' if passed else 'FAIL'}")
+    # this session's own bug: everything up to and including the original
+    # Part 3 report read macro_map_all (AP@[.50:.95], evaluate.py's default)
+    # under the belief it was the competition metric. The competition
+    # metric is AP@50 (macro_ap50_all). On EXACT oracle boxes (IoU=1.0 for
+    # every prediction against its own GT box) the two must coincide --
+    # confirmed here, not assumed, since Part 2/3 do NOT use exact boxes
+    # everywhere (val-jitter's perturbed boxes are not IoU=1.0) and must
+    # never be assumed equal there.
+    equal_5095_and_50 = abs(result["macro_map_all"] - result["macro_ap50_all"]) < 1e-6
+    print(f"AP@[.50:.95] == AP@50 on this exact-box gate: {equal_5095_and_50} "
+          f"(expected True; oracle boxes are IoU=1.0 so all 10 thresholds pass identically)")
+
+    passed = (abs(result["macro_ap50_all"] - 1.0) < 1e-6 and agree_ap5095 and agree_ap50
+              and equal_5095_and_50)
+    print(f"\nGATE 0c: {'PASS' if passed else 'FAIL'}  "
+          f"(competition metric AP@50 = {result['macro_ap50_all']:.4f})")
     return result, passed
 
 
@@ -284,16 +301,48 @@ def emit_predictions(logits, rows, tau, k, beta, forced_group, log_priors, cap=1
     return predictions, cap_stats, p_bg
 
 
+PRIMARY_METRIC = "AP@50"  # the competition metric (IoU=0.50 flat). evaluate.py's
+# DEFAULT return keys (macro_map_all / macro_map_selection / ap_per_class) are
+# AP@[.50:.95] -- NOT the competition metric -- regardless of whether
+# show_iou50 was passed. The AP@50-only keys (macro_ap50_all /
+# macro_ap50_selection / ap50_per_class) are computed unconditionally by
+# evaluate.report() and are what every call site in this file must read.
+# score_quiet is the ONLY quiet-scoring entry point specifically so this
+# can't be gotten wrong twice: it renames the AP@50 keys to mAP_all /
+# mAP_selection / ap_per_class, and NEVER exposes the AP@[.50:.95] keys
+# under those names.
+
+
 def score_quiet(gt_dict, predictions):
-    """Scores via the same evaluate.report() path as everything else, but
-    swallows the per-class table -- used for sweep stages where printing
-    34 rows per configuration would bury the signal."""
-    return evaluate_report(gt_dict, predictions, stream=io.StringIO(), show_iou50=False)
+    """Scores via evaluate.report() and returns the COMPETITION metric,
+    AP@50 (IoU=0.50 only). Swallows the per-class table print (used for
+    sweep stages where printing 34 rows per configuration would bury the
+    signal), but never swallows which threshold set produced the numbers:
+    every caller receives a dict tagged metric='AP@50', and this function
+    hard-fails if evaluate.report() ever stops returning the AP@50 keys."""
+    raw = evaluate_report(gt_dict, predictions, stream=io.StringIO(), show_iou50=False)
+    for key in ("macro_ap50_all", "macro_ap50_selection", "ap50_per_class"):
+        if key not in raw:
+            raise KeyError(
+                f"{key!r} missing from evaluate.report()'s result -- "
+                f"cannot compute the competition metric (AP@50)"
+            )
+    return {
+        "metric": PRIMARY_METRIC,
+        "mAP_all": raw["macro_ap50_all"],
+        "mAP_selection": raw["macro_ap50_selection"],
+        "ap_per_class": raw["ap50_per_class"],
+        "n_zero_pred_classes": raw["n_zero_pred_classes"],
+        "_ap50_95_all_FOR_GATE_0C_CROSSCHECK_ONLY": raw["macro_map_all"],
+        "_ap50_95_selection_FOR_GATE_0C_CROSSCHECK_ONLY": raw["macro_map_selection"],
+    }
 
 
 def run_part2(gt_dict):
     print("\n" + "=" * 70)
     print("PART 2 -- ORACLE-BOX RUN")
+    print(f"METRIC: {PRIMARY_METRIC} (IoU=0.50 only, the competition metric) -- "
+          f"via score_quiet(), never evaluate.py's default AP@[.50:.95]")
     print("=" * 70)
 
     _, log_priors_view, _ = emit.compute_class_priors(CROP_MANIFEST_PATH, level="view")
@@ -318,7 +367,8 @@ def run_part2(gt_dict):
     k_values = [1, 2, 3, 5, 10, 20]
     a_results = {}
     prev_map = None
-    print(f"{'k':>3} {'mAP_all':>9} {'delta':>9} {'mAP_sel':>9} {'n_zero_pred':>11} "
+    print(f"{'k':>3} {'mAP_all(AP50)':>13} {'AP50:95':>9} {'moved?':>7} {'delta':>9} "
+          f"{'mAP_sel':>9} {'n_zero_pred':>11} "
           f"{'imgs_capped':>11} {'mean_discard/capped_img':>24} {'max_precap/img':>15}")
     for k in k_values:
         preds, cap_stats, _ = emit_predictions(
@@ -326,19 +376,27 @@ def run_part2(gt_dict):
             forced_group=set(), log_priors=log_priors_view,
         )
         res = score_quiet(gt_dict, preds)
-        delta = res["macro_map_all"] - prev_map if prev_map is not None else float("nan")
+        delta = res["mAP_all"] - prev_map if prev_map is not None else float("nan")
         mean_discard = (cap_stats["n_detections_dropped"] / cap_stats["n_images_capped"]
                          if cap_stats["n_images_capped"] else 0.0)
-        print(f"{k:>3} {res['macro_map_all']:>9.4f} {delta:>+9.4f} {res['macro_map_selection']:>9.4f} "
+        # oracle boxes are IoU=1.0 for every correctly-placed detection, so
+        # AP@50 and AP@[.50:.95] should coincide here (Correction item 2) --
+        # confirmed per-k, not assumed once, since overlapping GT boxes in
+        # the same image could in principle make a wrong-category detection
+        # match a DIFFERENT nearby GT box at some thresholds but not others.
+        ap5095 = res["_ap50_95_all_FOR_GATE_0C_CROSSCHECK_ONLY"]
+        moved = abs(res["mAP_all"] - ap5095) > 1e-6
+        print(f"{k:>3} {res['mAP_all']:>13.4f} {ap5095:>9.4f} {'YES' if moved else 'no':>7} "
+              f"{delta:>+9.4f} {res['mAP_selection']:>9.4f} "
               f"{res['n_zero_pred_classes']:>11} {cap_stats['n_images_capped']:>11} "
               f"{mean_discard:>24.2f} {cap_stats['max_pre_cap_detections_per_image']:>15}")
         a_results[k] = dict(result=res, cap_stats=cap_stats)
-        prev_map = res["macro_map_all"]
+        prev_map = res["mAP_all"]
 
     chosen_k = k_values[0]
     for i in range(1, len(k_values)):
         prev_k, cur_k = k_values[i - 1], k_values[i]
-        gain = a_results[cur_k]["result"]["macro_map_all"] - a_results[prev_k]["result"]["macro_map_all"]
+        gain = a_results[cur_k]["result"]["mAP_all"] - a_results[prev_k]["result"]["mAP_all"]
         if gain >= K_SATURATION_THRESHOLD:
             chosen_k = cur_k
         else:
@@ -378,6 +436,7 @@ def run_part2_kcoupled(gt_dict, rows, name_by_id, log_priors_view):
     independently PER k (each k's own best tau, then that k's own best
     forced_group at that tau) -- they are not globally fixed."""
     print("\n" + "=" * 70)
+    print(f"METRIC: {PRIMARY_METRIC} (IoU=0.50 only, the competition metric)")
     print("PART 2 RERUN -- tau and forced_group are coupled to k")
     print("=" * 70)
 
@@ -400,10 +459,10 @@ def run_part2_kcoupled(gt_dict, rows, name_by_id, log_priors_view):
             )
             res = score_quiet(gt_dict, preds)
             tau_results[k][tau] = res
-            row_str += f"  tau={tau:.2f}:{res['macro_map_all']:.4f}"
+            row_str += f"  tau={tau:.2f}:{res['mAP_all']:.4f}"
         print(row_str)
 
-    best_tau_by_k = {k: max(TAU_VALUES, key=lambda t: tau_results[k][t]["macro_map_all"])
+    best_tau_by_k = {k: max(TAU_VALUES, key=lambda t: tau_results[k][t]["mAP_all"])
                       for k in KCOUPLED_K_VALUES}
     print(f"\nbest tau per k: {best_tau_by_k}")
 
@@ -435,10 +494,10 @@ def run_part2_kcoupled(gt_dict, rows, name_by_id, log_priors_view):
             )
             res = score_quiet(gt_dict, preds)
             forced_results[k][name] = res
-            row_str += f"  {name}:{res['macro_map_all']:.4f}"
+            row_str += f"  {name}:{res['mAP_all']:.4f}"
         print(row_str)
 
-    best_group_by_k = {k: max(FORCED_GROUPS, key=lambda n: forced_results[k][n]["macro_map_all"])
+    best_group_by_k = {k: max(FORCED_GROUPS, key=lambda n: forced_results[k][n]["mAP_all"])
                         for k in KCOUPLED_K_VALUES}
     print(f"\nbest forced_group per k: {best_group_by_k}")
 
@@ -458,7 +517,8 @@ def run_part2_kcoupled(gt_dict, rows, name_by_id, log_priors_view):
     # 3: both probes at each k, at that k's chosen (tau, forced_group)
     # ------------------------------------------------------------------
     print(f"\n--- final table: (k, probe) at each k's chosen (tau, forced_group) ---")
-    print(f"{'k':>3} {'probe':<24} {'tau':>5} {'forced_group':<10} {'mAP_all':>9} {'mAP_sel':>9}")
+    print(f"{'k':>3} {'probe':<24} {'tau':>5} {'forced_group':<10} {'mAP_all(AP50)':>13} "
+          f"{'AP50:95':>9} {'moved?':>7} {'mAP_sel':>9}")
     final = {}
     for k in KCOUPLED_K_VALUES:
         bt = best_tau_by_k[k]
@@ -472,8 +532,11 @@ def run_part2_kcoupled(gt_dict, rows, name_by_id, log_priors_view):
             res = score_quiet(gt_dict, preds)
             final[(k, probe_name)] = dict(result=res, cap_stats=cap_stats,
                                            tau=bt, forced_group=bg_name)
+            ap5095 = res["_ap50_95_all_FOR_GATE_0C_CROSSCHECK_ONLY"]
+            moved = abs(res["mAP_all"] - ap5095) > 1e-6
             print(f"{k:>3} {probe_name:<24} {bt:>5.2f} {bg_name:<10} "
-                  f"{res['macro_map_all']:>9.4f} {res['macro_map_selection']:>9.4f}")
+                  f"{res['mAP_all']:>13.4f} {ap5095:>9.4f} {'YES' if moved else 'no':>7} "
+                  f"{res['mAP_selection']:>9.4f}")
 
     return dict(best_tau_by_k=best_tau_by_k, best_group_by_k=best_group_by_k, final=final,
                 logits_by_probe=logits_by_probe)
@@ -540,6 +603,14 @@ def run_part3(gt_dict, probe_names, kcoupled, log_priors_view):
     carried over unchanged here (not re-tuned per probe)."""
     print("\n" + "=" * 70)
     print("PART 3 -- JITTER-BAND CURVE")
+    print(f"METRIC: {PRIMARY_METRIC} (IoU=0.50 only, the competition metric) -- "
+          f"a box below IoU 0.5 scores as a false positive regardless of predicted class; "
+          f"a box AT OR ABOVE IoU 0.5 scores as a full match at this metric regardless of "
+          f"how much higher its IoU is (unlike AP@[.50:.95], which partially credits IoU "
+          f"above 0.5 too). Bands 1-5 target IoU lower bounds of 0.95/0.85/0.75/0.65/0.55 -- "
+          f"all >= 0.5 by construction -- only band 6 ([0.45,0.55]) straddles the 0.5 "
+          f"threshold row-by-row. Expected shape under AP@50: roughly flat across bands 1-5, "
+          f"collapsing only at band 6.")
     print("=" * 70)
 
     vj_full = pd.read_parquet(VALJITTER_MANIFEST_PATH)
@@ -569,10 +640,41 @@ def run_part3(gt_dict, probe_names, kcoupled, log_priors_view):
                     gt_dict, probe, band_rows[band], tau, k, 0.0, forced_group, log_priors_view,
                     feat_idx_cache, raw_cache, include_background=False)
                 tag = "  (diagnostic, IoU<0.5)" if band == DIAGNOSTIC_BAND else ""
-                print(f"{band:>4} {mean_iou:>9.4f} {res_with['macro_map_all']:>13.4f} "
-                      f"{res_without['macro_map_all']:>13.4f} {cap_with['n_images_capped']:>17}{tag}")
+                print(f"{band:>4} {mean_iou:>9.4f} {res_with['mAP_all']:>13.4f} "
+                      f"{res_without['mAP_all']:>13.4f} {cap_with['n_images_capped']:>17}{tag}")
                 band_results[(probe_name, k, band, True)] = (res_with, cap_with, mean_iou)
                 band_results[(probe_name, k, band, False)] = (res_without, cap_without, mean_iou)
+
+    # ------------------------------------------------------------------
+    # does k interact with box quality, now that localization noise (the
+    # AP@[.50:.95] bug) is removed? A constant k10-k3 delta across bands
+    # means k is set purely by the detection cap; a delta that GROWS as
+    # IoU falls means extra hypotheses buy more when the crop is worse.
+    # ------------------------------------------------------------------
+    print("\n--- k=10 minus k=3, per band, per probe (+bg) ---")
+    print(f"{'probe':<24} " + " ".join(f"band{b}" for b in range(1, 7)))
+    for probe_name in probe_names:
+        deltas = [band_results[(probe_name, 10, b, True)][0]["mAP_all"]
+                  - band_results[(probe_name, 3, b, True)][0]["mAP_all"] for b in range(1, 7)]
+        print(f"{probe_name:<24} " + " ".join(f"{d:+.4f}" for d in deltas))
+
+    # ------------------------------------------------------------------
+    # pooled minus meanpool, per band, per k -- the comparison that
+    # decides whether pooled's expand-only low-IoU robustness argument
+    # (session 3) actually pays off once localization noise is removed
+    # and low-IoU bands are worth full (not near-zero) weight.
+    # ------------------------------------------------------------------
+    if "siglip2_pooled__P2" in probe_names and "siglip2_meanpool__P3" in probe_names:
+        print("\n--- siglip2_pooled__P2 MINUS siglip2_meanpool__P3, per band, per k (+bg) ---")
+        print("(positive = pooled leads; negative = meanpool leads)")
+        for k in (3, 10):
+            deltas = [band_results[("siglip2_pooled__P2", k, b, True)][0]["mAP_all"]
+                      - band_results[("siglip2_meanpool__P3", k, b, True)][0]["mAP_all"]
+                      for b in range(1, 7)]
+            print(f"k={k:<3} " + " ".join(f"band{b}:{d:+.4f}" for b, d in zip(range(1, 7), deltas)))
+    else:
+        print(f"\nonly {probe_names} ran in Part 3 -- pooled-vs-meanpool per-band "
+              f"comparison skipped (need both probes)")
 
     # ------------------------------------------------------------------
     # beta sweep on bands 4-6 only, WITH background rows (that's where the
@@ -596,8 +698,8 @@ def run_part3(gt_dict, probe_names, kcoupled, log_priors_view):
                     res, _, _ = score_band(gt_dict, probe, band_rows[band], tau, k, beta,
                                             forced_group, log_priors_view, feat_idx_cache, raw_cache,
                                             include_background=True)
-                    per_band[band] = res["macro_map_all"]
-                    row_str += f"  band{band}:{res['macro_map_all']:.4f}"
+                    per_band[band] = res["mAP_all"]
+                    row_str += f"  band{band}:{res['mAP_all']:.4f}"
                 beta_results[(probe_name, k)][beta] = per_band
                 tunable_avg = (per_band[4] + per_band[5]) / 2.0  # exclude diagnostic band 6 from selection
                 per_beta_avg[beta] = tunable_avg
@@ -619,7 +721,7 @@ def run_part3(gt_dict, probe_names, kcoupled, log_priors_view):
                     res, _, _ = score_band(gt_dict, probe, band_rows[band], nb, k, chosen_beta,
                                             forced_group, log_priors_view, feat_idx_cache, raw_cache,
                                             include_background=True)
-                    row_avgs.append(res["macro_map_all"])
+                    row_avgs.append(res["mAP_all"])
                 recheck_scores[nb] = sum(row_avgs) / len(row_avgs)
             best_after_recheck = max(recheck_scores, key=lambda t: recheck_scores[t])
             moved = best_after_recheck != tau
@@ -645,7 +747,7 @@ def main():
     res_0d, pass_0d = gate_0d()
 
     print("\n" + "=" * 70)
-    print(f"Gate 0c: {'PASS' if pass_0c else 'FAIL'}  (macro_map_all={res_0c['macro_map_all']:.4f})")
+    print(f"Gate 0c: {'PASS' if pass_0c else 'FAIL'}  (AP@50={res_0c['macro_ap50_all']:.4f})")
     print(f"Gate 0d: {'PASS' if pass_0d else 'FAIL'}")
     for cfg_name, r in res_0d.items():
         print(f"  {cfg_name}: F1(>=20)={r['f1_ge20']:.4f} signed_dev={r['signed_deviation']:+.4f}")
@@ -662,8 +764,8 @@ def main():
     # point of the rerun is that low-k is where the pooled-vs-meanpool
     # top-3 argument is actually exercised, not averaged away at k=10.
     low_k_meanpool_leads = any(
-        kcoupled["final"][(k, "siglip2_meanpool__P3")]["result"]["macro_map_all"]
-        > kcoupled["final"][(k, "siglip2_pooled__P2")]["result"]["macro_map_all"]
+        kcoupled["final"][(k, "siglip2_meanpool__P3")]["result"]["mAP_all"]
+        > kcoupled["final"][(k, "siglip2_pooled__P2")]["result"]["mAP_all"]
         for k in (1, 2, 3)
     )
     if low_k_meanpool_leads:
