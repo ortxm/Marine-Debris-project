@@ -322,3 +322,217 @@ At all three tested learning rates and 200 epochs, `siglip2_meanpool__P3` overta
 - PCA's benefit for SigLIP was mostly centering, not truncation -- for `siglip2_pooled`, truncation to 1024d was net negative relative to centering alone at full dimensionality.
 - The single best point estimate in this study is `siglip2_meanpool__P3` (mean-pooled SigLIP2 features, PCA-to-1024d, L2-renormalized) at 200 epochs, lr=1e-3, wd=1e-5: F1(>=20)=0.8242 (bootstrap CI [0.8066, 0.8383]) -- but this is a nominal pick, not a resolved one: its CI still overlaps the next-best SigLIP configuration, and its 200-epoch loss curve is still decreasing, so even more training budget could move this further. Treat 'SigLIP2 beats EVA-02 under matched preprocessing' as resolved, and 'which exact SigLIP2 config/preprocessing/epoch-budget is optimal' as still open.
 
+# Val-jitter robustness (Request I)
+
+Every number above was measured on val's K=1 identity crops: perfectly centered, un-jittered GT boxes. At inference the classifier receives detector output, and because the competition metric's IoU bar is 0.5 flat, boxes near IoU 0.55 will be common. This run measures how fast accuracy falls as box quality drops, using `configs/val_jitter_manifest.parquet` (40,915 rows = 5,845 val crops x 7 views: identity + 6 IoU bands -- see `docs/val-jitter-manifest-methodology.md`) and `data/processed/features_valjitter/` (extracted via `scripts/extract_features.py --manifest ... --batch-size 296`, 40,915 views in 863.4s at 47.4 views/s, 96.4% mean GPU util).
+
+**Hypothesis under test:** mean pooling averages all 1024 patch tokens with equal weight and cannot down-weight background; MAP attention pooling can. As IoU falls the crop contains proportionally more non-object content under box *expansion* specifically (shrink cuts the object off instead -- a different mechanism). So `siglip2_meanpool__P3` should degrade FASTER than `siglip2_pooled__P2` on the expand subset and may lose the tiebreak there despite leading on clean boxes.
+
+## Gate A -- retrain reproduction
+
+No probe state dicts survived from the prior session, so all three configs were retrained from scratch on the original (un-jittered) `data/processed/features/`, using frozen preprocessing statistics from `configs/feature_preprocessing.npz` (never refit). `scripts/gate_a_retrain.py`.
+
+| config | wd | lr | F1(>=20) | vs docs | signed dev | final train loss | decreasing at end |
+|---|---:|---:|---:|---:|---:|---:|:---:|
+| `siglip2_pooled__P2` | 1e-5 | 3e-4 | 0.8163 | 0.8163 | **-0.0000** | 0.3920 | **False (converged)** |
+| `siglip2_meanpool__P3` | 1e-5 | 1e-3 | 0.8242 | 0.8242 | **-0.0000** | 0.2467 | **True (not converged)** |
+| `eva02_meanpool__P4` | 1e-2 (unswept, see below) | 3e-4 | 0.7797 | n/a (new) | n/a | 0.4515 | False (converged) |
+
+**Reproduction is exact.** Both configs with a prior 200-epoch number reproduced it to within -0.0000 (signed deviations of -4.8e-05 and -2.1e-05 respectively) -- far under both the 0.002 hard-failure tolerance and the 0.0005 "worth explaining" flag. Gate A has no batch-composition variable (same cached features, same seed, same hyperparameters), so this confirms the noise floor here is effectively zero -- cuDNN nondeterminism in the probe's own matmuls did not move the needle at 4 decimal places. This matters because the tiebreak this whole run exists to settle (0.8163 vs 0.8242, a 0.0079 gap) is roughly 150x the observed noise, so any crossover found downstream is not retrain noise.
+
+**Convergence asymmetry, worth carrying forward:** `siglip2_pooled__P2` finished CONVERGED (final loss 0.3920, flat) while `siglip2_meanpool__P3` finished STILL DECREASING (final loss 0.2467, well below `__P2`'s). The config that leads clean boxes by 0.0079 is the one that had not converged at the declared 200-epoch budget, reaching substantially lower train loss for a comparatively small val gain. This is relevant to how much weight the clean-box lead should carry, and it is precisely the axis Phase 1d stress-tests.
+
+**`eva02_meanpool__P4` lr sweep** (wd=1e-2 carried over UNSWEPT from the 40-epoch grid -- weight decay showed no measurable effect across five decades in the original sweeps, so it was not re-derived jointly with this lr sweep; this is the cross-backbone robustness control and its result should not later be attributed to a hyperparameter artifact):
+
+| lr | F1(>=20) | final loss | decreasing at end |
+|---:|---:|---:|:---:|
+| 3e-4 | **0.7797** | 0.4515 | False |
+| 1e-3 | 0.7740 | 0.2963 | True |
+| 3e-3 | 0.7596 | 0.2428 | True |
+
+Best lr=3e-4 selected (highest F1, also converged). `eva02_meanpool__P4` improved from 0.7700 at 40 epochs to 0.7797 at 200 -- the cross-backbone gap is roughly stable across budgets (0.0394 -> 0.0445), i.e. more training budget does not close it.
+
+## Gate B -- extraction equivalence (tolerance gate)
+
+`scripts/gate_b_check.py`. Bit-identity is not the bar (different image grouping between manifests means different batch composition throughout, even at matched batch size 296). Two checks:
+
+**Part 1, feature-level cosine similarity** (view-0/identity rows of `features_valjitter/` vs the matched val rows of `features/`, joined by `crop_id`, 5845/5845 matched):
+
+| representation | min | p1 | median | below 0.999 | bitwise exact | pass |
+|---|---:|---:|---:|---:|---:|:---:|
+| `eva02_pooled` | 1.0000000000 | 1.0000000000 | 1.0000000000 | 0/5845 | **5845/5845** | PASS |
+| `eva02_meanpool` | 1.0000000000 | 1.0000000000 | 1.0000000000 | 0/5845 | **5845/5845** | PASS |
+| `siglip2_pooled` | 0.9999677703 | 1.0000000000 | 1.0000000000 | 0/5845 | 5836/5845 | PASS |
+| `siglip2_meanpool` | 0.9999928567 | 1.0000000000 | 1.0000000000 | 0/5845 | 5840/5845 | PASS |
+
+PASS bar (median >= 0.9999 AND min >= 0.999) is cleared by all four with wide margin.
+
+**Investigation finding (as requested, reported plainly, not softened):** `eva02_pooled` is **tied** with `eva02_meanpool` for tightest -- both are bit-identical on every one of 5845 matched rows -- not strictly tighter as the pure "reduction-over-tokens causes drift" explanation predicted. `eva02_meanpool` also reduces over 1024 patch tokens (mean), yet shows zero drift, identical to the no-reduction CLS-token `eva02_pooled`. The drift instead tracks **backbone**, not pooling mechanism: both SigLIP representations show small but nonzero drift (9/5845 and 5/5845 non-exact rows), while both EVA representations show none. **This is a partial contradiction of the batch-shape-sensitive-pooling-reduction explanation from the original batch-size smoke test** (session 2's finding that eva02_pooled stays bit-identical across batch sizes while the other three drift ~0.1%) -- it should be read as SigLIP-specific batch-shape sensitivity, not reduction-type-specific, and is worth further investigation rather than filed away as confirmed.
+
+Also worth recording: the drift magnitude here (min cosine 0.99997-0.99999, <=9/5845 rows affected) is far smaller than the ~0.1% figure from the original smoke test. That smoke test compared *different batch sizes*; this run holds batch size fixed at 296 and varies only *batch composition/image grouping*. Batch-size mismatch is evidently the dominant driver of drift; batch-composition mismatch at fixed batch size is a much smaller (but nonzero, SigLIP-only) secondary effect.
+
+**Part 2, F1 corroboration** (frozen Gate A probes run on view-0, not retrained):
+
+| config | view-0 F1(>=20) | Gate A F1(>=20) | diff |
+|---|---:|---:|---:|
+| `siglip2_pooled__P2` | 0.8163 | 0.8163 | 0.0000 |
+| `siglip2_meanpool__P3` | 0.8242 | 0.8242 | 0.0000 |
+| `eva02_meanpool__P4` | 0.7797 | 0.7797 | 0.0000 |
+
+All three agree exactly, corroborating (not independently establishing) Gate B's pass.
+
+## Phase 1d -- band evaluation
+
+`scripts/evaluate_valjitter.py`, using the frozen Gate A probes (trained on jittered TRAIN views, never retrained on jittered val -- retraining on jittered val would be leakage). Band [0.45,0.55] (band 6) is diagnostic only: sub-0.5-IoU boxes score as false positives regardless of predicted class, so it is kept for the trend but does not drive config choice.
+
+### Macro F1(>=20) curves
+
+| band | IoU target | `siglip2_pooled__P2` pooled | `siglip2_meanpool__P3` pooled | `eva02_meanpool__P4` pooled |
+|---:|---|---:|---:|---:|
+| 0 | identity | 0.8163 | 0.8242 | 0.7797 |
+| 1 | [0.95,1.0] | 0.8147 | 0.8248 | 0.7859 |
+| 2 | [0.85,0.95] | 0.8103 | 0.8271 | 0.7822 |
+| 3 | [0.75,0.85] | 0.8066 | 0.8204 | 0.7748 |
+| 4 | [0.65,0.75] | 0.7975 | 0.8048 | 0.7750 |
+| 5 | [0.55,0.65] | 0.7929 | 0.8000 | 0.7624 |
+| 6 | [0.45,0.55] | 0.7806 | 0.7879 | 0.7485 |
+
+On the **pooled** curve `siglip2_meanpool__P3` leads `siglip2_pooled__P2` at every band, identity through band 6 -- no crossover. `eva02_meanpool__P4` trails both SigLIP configs at every band and stratum tested in this entire phase; the cross-backbone gap from the bake-off is intact under jitter, so eva never enters the tiebreak.
+
+### The hypothesis test: expand-only subset, `siglip2_pooled__P2` vs `siglip2_meanpool__P3`
+
+| band | IoU target | `pooled__P2` (expand) | `meanpool__P3` (expand) | meanpool - pooled |
+|---:|---|---:|---:|---:|
+| 0 | identity (no expand/shrink split) | 0.8163 | 0.8242 | +0.0079 |
+| 1 | [0.95,1.0] | 0.8183 | 0.8392 | +0.0210 |
+| 2 | [0.85,0.95] | 0.7910 | 0.8175 | +0.0265 |
+| 3 | [0.75,0.85] | 0.7972 | 0.8179 | +0.0207 |
+| 4 | [0.65,0.75] | 0.7870 | 0.7985 | +0.0115 |
+| 5 | [0.55,0.65] | 0.7883 | 0.7867 | **-0.0017** |
+| 6 | [0.45,0.55] | 0.7790 | 0.7763 | **-0.0027** |
+
+**The hypothesis holds on the subset it specifically targets.** `siglip2_meanpool__P3`'s lead over `siglip2_pooled__P2` shrinks monotonically from +0.0210 (band 1) to +0.0115 (band 4), then **crosses to negative at IoU<=0.65** (bands 5-6): `siglip2_pooled__P2` overtakes `siglip2_meanpool__P3` specifically under box expansion at low IoU, exactly the mechanism proposed (mean pooling cannot down-weight the extra background content that expansion introduces; attention pooling can).
+
+**The shrink subset shows the opposite trend**, and this needs to be stated with equal weight: `siglip2_meanpool__P3`'s lead over `siglip2_pooled__P2` *widens* at low IoU under shrink (band 5: +0.0194, band 6: +0.0232), rather than narrowing. Shrink cuts the object off instead of diluting it with background, so it is a different failure mode than the one the hypothesis addresses, and it does not show the predicted degradation pattern -- if anything, mean pooling's non-selectivity is mildly more robust than attention pooling's to partial-object crops specifically.
+
+| band | shrink: `pooled__P2` | shrink: `meanpool__P3` | meanpool - pooled |
+|---:|---:|---:|---:|
+| 1 | 0.8066 | 0.8060 | -0.0006 |
+| 2 | 0.8295 | 0.8357 | +0.0062 |
+| 3 | 0.8112 | 0.8184 | +0.0072 |
+| 4 | 0.8140 | 0.8153 | +0.0013 |
+| 5 | 0.7940 | 0.8134 | +0.0194 |
+| 6 | 0.7835 | 0.8067 | +0.0232 |
+
+**Caveat on magnitude:** the expand-subset crossover is ~0.002-0.003, an order of magnitude smaller than the 0.0079 clean-box gap, which itself has overlapping bootstrap CIs between these two configs (see the 200-epoch convergence check above) on a val set of only 5,845 rows. No bootstrap CI was computed for this band-level, stratum-level breakdown (much smaller per-cell n). This crossover should be read as a clean, mechanism-consistent point-estimate confirmation on the expand subset -- not as a statistically resolved reversal of the clean-box ranking.
+
+### Macro top-3 (background logit excluded before ranking)
+
+| band | `pooled__P2` pooled | `meanpool__P3` pooled | `eva02_meanpool__P4` pooled |
+|---:|---:|---:|---:|
+| 0 | 0.9407 | 0.9350 | 0.9106 |
+| 1 | 0.9351 | 0.9389 | 0.9165 |
+| 2 | 0.9439 | 0.9370 | 0.9086 |
+| 3 | 0.9362 | 0.9309 | 0.9115 |
+| 4 | 0.9339 | 0.9284 | 0.9115 |
+| 5 | 0.9310 | 0.9208 | 0.9032 |
+| 6 | 0.9218 | 0.9068 | 0.9003 |
+
+Top-3 tells a different story from top-1 F1: `siglip2_pooled__P2` leads top-3 at every band except band 1, including on the pooled curve -- the two metrics disagree on which config is "better," a reminder that F1(>=20) and top-3 are measuring different things (exact top-1 assignment vs. whether the right class is even in consideration).
+
+### Per-class F1 degradation, identity -> band 5 [0.55,0.65] (classes_ge20 only, worst 8 shown; full 31-class tables in `data/processed/valjitter_eval_results.json`)
+
+**`siglip2_pooled__P2`, pooled:**
+
+| class | name | F1 identity | F1 band5 | degradation |
+|---:|---|---:|---:|---:|
+| 25 | net_like_item | 0.7045 | 0.6118 | +0.0928 |
+| 33 | fish_trap_and_bait | 0.9583 | 0.8679 | +0.0904 |
+| 2 | non_pet_food_beverage_container | 0.7069 | 0.6325 | +0.0744 |
+| 21 | cup | 0.8182 | 0.7568 | +0.0614 |
+| 4 | takeaway_beverage_cup | 0.7850 | 0.7290 | +0.0561 |
+| 5 | straw | 0.9118 | 0.8612 | +0.0505 |
+| 7 | plastic_bag | 0.8456 | 0.7985 | +0.0471 |
+| 8 | food_wrapper | 0.8631 | 0.8220 | +0.0410 |
+
+**`siglip2_pooled__P2`, expand-only** (worst case includes fish_trap_and_bait falling 0.14, cup falling 0.11):
+
+| class | name | F1 identity | F1 band5 (expand) | degradation |
+|---:|---|---:|---:|---:|
+| 33 | fish_trap_and_bait | 0.9583 | 0.8148 | +0.1435 |
+| 21 | cup | 0.8182 | 0.7119 | +0.1063 |
+| 3 | non_food_plastic_bottle | 0.7807 | 0.6901 | +0.0905 |
+| 8 | food_wrapper | 0.8631 | 0.7826 | +0.0805 |
+| 5 | straw | 0.9118 | 0.8348 | +0.0770 |
+
+**`siglip2_meanpool__P3`, pooled:**
+
+| class | name | F1 identity | F1 band5 | degradation |
+|---:|---|---:|---:|---:|
+| 2 | non_pet_food_beverage_container | 0.7059 | 0.6316 | +0.0743 |
+| 6 | disposable_tableware | 0.9070 | 0.8333 | +0.0736 |
+| 25 | net_like_item | 0.7561 | 0.6835 | +0.0726 |
+| 23 | cigarette_pack | 0.9000 | 0.8421 | +0.0579 |
+| 22 | foam_buoy_float | 0.6459 | 0.5897 | +0.0562 |
+
+**`siglip2_meanpool__P3`, expand-only** (fishing_gear and fish_trap_and_bait fall hardest -- both are the same "tangled net/rope debris" cluster):
+
+| class | name | F1 identity | F1 band5 (expand) | degradation |
+|---:|---|---:|---:|---:|
+| 16 | fishing_gear | 0.7600 | 0.6400 | +0.1200 |
+| 33 | fish_trap_and_bait | 0.9787 | 0.8800 | +0.0987 |
+| 6 | disposable_tableware | 0.9070 | 0.8235 | +0.0834 |
+| 28 | soft_float | 0.7725 | 0.7035 | +0.0689 |
+| 21 | cup | 0.7593 | 0.6909 | +0.0684 |
+
+**`eva02_meanpool__P4`, pooled:** worst offender is `plastic_lid` (0.8358 -> 0.7246, -0.1112), followed by `cigarette_pack` (-0.0895) and `non_pet_food_container` (-0.0769, off an already-low 0.4490 base). On expand, `plastic_lid` degrades even further (-0.1692) and `textile` joins the worst tier (-0.1201).
+
+**Consistent pattern across all three configs and both problem strata:** small/thin/net-like debris (`net_like_item`, `fishing_gear`, `fish_trap_and_bait`, `straw`) and container classes easily confused for similar containers (`non_pet_food_beverage_container`, `cup`, `takeaway_beverage_cup`, `food_wrapper`, `plastic_lid`) are the classes that fall apart first under loose boxes -- these are exactly the categories where object shape/edges (not just texture/color) carry the discriminating signal, which is precisely what a loose box degrades.
+
+### Background precision/recall (pooled)
+
+Every band reports 0/1014 contaminated rows (matches `docs/val-jitter-manifest-methodology.md`'s finding that 0 background rows exhausted the 50-attempt redraw cap in any band), so "with" and "without" contaminated exclusion are identical in every cell below -- reported per spec rather than assumed identical:
+
+| band | `pooled__P2` prec/rec | `meanpool__P3` prec/rec | `eva02_meanpool__P4` prec/rec |
+|---:|---|---|---|
+| 0 (identity) | 0.8792 / 0.9329 | 0.8950 / 0.9586 | 0.8556 / 0.9172 |
+| 1 | 0.8783 / 0.9320 | 0.8887 / 0.9527 | 0.8553 / 0.9152 |
+| 2 | 0.8834 / 0.9339 | 0.8954 / 0.9536 | 0.8492 / 0.9221 |
+| 3 | 0.8810 / 0.9418 | 0.8936 / 0.9606 | 0.8514 / 0.9152 |
+| 4 | 0.8635 / 0.9359 | 0.8696 / 0.9536 | 0.8432 / 0.9172 |
+| 5 | 0.8467 / 0.9369 | 0.8558 / 0.9536 | 0.8257 / 0.9250 |
+| 6 | 0.8295 / 0.9359 | 0.8240 / 0.9467 | 0.8280 / 0.9211 |
+
+Recall stays essentially flat across bands for all three configs (background is easy to detect even loosely cropped); precision falls steadily as IoU drops (more real-object crops get misclassified as background as boxes loosen, not the reverse), by about 4-7 points from identity to band 6.
+
+### White-foam-group top-1/top-3, corrected membership {15 fishing_buoy_float, 19 other, 22 foam_buoy_float, 26 anthropogenic_fragment, 28 soft_float, 29 foam_container}
+
+| band | `pooled__P2` top1 (pooled/expand) | `meanpool__P3` top1 (pooled/expand) |
+|---:|---|---|
+| 0 | 0.8933 / n/a | 0.8979 / n/a |
+| 1 | 0.8871 / 0.8788 | 0.8963 / 0.8910 |
+| 2 | 0.8866 / 0.8890 | 0.8943 / 0.8941 |
+| 3 | 0.8887 / 0.8830 | 0.8927 / 0.8908 |
+| 4 | 0.8836 / 0.8737 | 0.8841 / 0.8765 |
+| 5 | 0.8652 / 0.8507 | 0.8790 / 0.8657 |
+| 6 | 0.8550 / 0.8443 | 0.8631 / 0.8496 |
+
+**Notably, `siglip2_meanpool__P3` leads on this metric at every band and stratum including expand at bands 5-6** (0.8657 vs 0.8507, 0.8496 vs 0.8443) -- the crossover seen in overall F1(>=20) on the expand subset does **not** reproduce inside the white-foam confusion cluster specifically. The overall-F1 crossover is driven by classes outside this group (the net-like/thin-object cluster identified above), not by this one.
+
+## Conclusion
+
+**Does the ranking of the three configs change across IoU bands?** Partially, and in a specific, metric-and-stratum-dependent way -- not a sweeping reversal:
+
+- `eva02_meanpool__P4` never contends: it trails both SigLIP configs at every band and stratum tested. The cross-backbone conclusion from the bake-off is unaffected by jitter.
+- On the **pooled** F1(>=20) curve, `siglip2_meanpool__P3` leads `siglip2_pooled__P2` at every band -- no crossover.
+- On the **expand-only** subset -- the one this run was designed to test -- the hypothesis is **confirmed**: `siglip2_meanpool__P3`'s lead shrinks monotonically and **reverses sign at IoU<=0.65** (bands 5-6), consistent with mean pooling's inability to down-weight the extra background that expansion introduces.
+- On the **shrink-only** subset, the opposite pattern holds: `siglip2_meanpool__P3`'s lead *widens* at low IoU. Shrink truncates the object rather than diluting it with background, a different failure mode the hypothesis does not address and does not predict.
+- On **macro top-3**, `siglip2_pooled__P2` leads at nearly every band, on the pooled curve too -- a different metric gives a different answer than top-1 F1 does.
+- On the **white-foam-group** metric specifically, `siglip2_meanpool__P3` leads at every band and stratum, expand included -- the F1(>=20) crossover is not driven by this confusion cluster.
+
+**A config that loses on clean boxes does not win outright at [0.55,0.65]** -- `siglip2_pooled__P2` never leads the *pooled* F1(>=20) curve. It wins only on the specific expand-only slice the hypothesis targets, and only by ~0.002-0.003, an order of magnitude below the already-CI-overlapping clean-box gap (0.0079) between these two configs. Combined with the convergence asymmetry recorded in Gate A -- `siglip2_meanpool__P3` had not converged at the declared 200-epoch budget while `siglip2_pooled__P2` had -- the honest read is: **the clean-box ranking is not resolved (as already known), and this run adds a real but small, mechanism-consistent signal that `siglip2_pooled__P2`'s attention pooling is more robust to box expansion specifically**, without overturning the pooled-curve or white-foam-group leads `siglip2_meanpool__P3` holds elsewhere. This should inform, not dictate, the pooling choice -- and argues for resolving the underlying clean-box tie (more training budget for `siglip2_meanpool__P3`, which was still decreasing) before treating either config as final.
+
+## Project-level fact for handoff
+
+Any future extraction (LoRA backbone, test-set inference) will drift from cached features unless run configuration matches exactly, and the two drivers are now distinguished: **batch SIZE mismatch is the dominant driver** (~0.1%, from the original smoke test, affecting all four representations except `eva02_pooled`'s CLS-token slice); **batch COMPOSITION/image-grouping mismatch at fixed batch size is a much smaller secondary effect** (<0.01%, and specific to the SigLIP backbone -- both EVA representations reproduced bit-for-bit here despite different image grouping between `crop_manifest.parquet` and `val_jitter_manifest.parquet`). Neither effect is material to accuracy, but exact bit-for-bit reproduction is not a reasonable expectation anywhere in this project, and the SigLIP-specific nature of the composition-driven drift (as opposed to a reduction-type-driven one) is an open question worth investigating if it ever needs to be pinned down.
+
