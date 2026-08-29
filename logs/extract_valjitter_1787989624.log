@@ -1,0 +1,34 @@
+[07:47:27] TF32 before: {'matmul.allow_tf32': False, 'cudnn.allow_tf32': True, 'matmul.fp32_precision': 'none', 'cudnn.fp32_precision': 'none'}
+[07:47:27] TF32 after:  {'matmul.allow_tf32': True, 'cudnn.allow_tf32': True, 'matmul.fp32_precision': 'tf32', 'cudnn.fp32_precision': 'tf32'}
+[07:47:27] loading manifest from configs/val_jitter_manifest.parquet
+[07:47:27] loading models: eva02_large_patch14_448.mim_m38m_ft_in22k / vit_so400m_patch16_siglip_512.v2_webli
+Warning: You are sending unauthenticated requests to the HF Hub. Please set a HF_TOKEN to enable higher rate limits and faster downloads.
+[07:47:35] using user-specified batch size: 296
+[07:47:38] wrote index parquet (40915 rows) to data/processed/features_valjitter/features_index.parquet
+[W829 07:47:39.480907240 CUDACachingAllocator.cpp:3933] memory allocation failed with OOM on device 0 while trying to allocate 3313500160 bytes (free: 237830144, total: 25250627584).
+[07:48:22]   2072/40915 views (5.1%) elapsed=44s rate=46.6 views/s gpu_util_mean_so_far=93%
+[07:49:06]   4144/40915 views (10.1%) elapsed=88s rate=47.0 views/s gpu_util_mean_so_far=95%
+[07:49:49]   6216/40915 views (15.2%) elapsed=132s rate=47.2 views/s gpu_util_mean_so_far=95%
+[07:50:33]   8288/40915 views (20.3%) elapsed=175s rate=47.3 views/s gpu_util_mean_so_far=96%
+[07:51:17]   10360/40915 views (25.3%) elapsed=219s rate=47.3 views/s gpu_util_mean_so_far=96%
+[07:52:00]   12432/40915 views (30.4%) elapsed=263s rate=47.4 views/s gpu_util_mean_so_far=96%
+[07:52:44]   14504/40915 views (35.4%) elapsed=306s rate=47.4 views/s gpu_util_mean_so_far=96%
+[07:53:28]   16576/40915 views (40.5%) elapsed=350s rate=47.4 views/s gpu_util_mean_so_far=96%
+[07:54:11]   18648/40915 views (45.6%) elapsed=393s rate=47.4 views/s gpu_util_mean_so_far=96%
+[07:54:55]   20720/40915 views (50.6%) elapsed=437s rate=47.4 views/s gpu_util_mean_so_far=96%
+[07:55:32]   22496/40915 views (55.0%) elapsed=475s rate=47.4 views/s gpu_util_mean_so_far=96%
+[07:56:16]   24568/40915 views (60.0%) elapsed=518s rate=47.4 views/s gpu_util_mean_so_far=96%
+[07:57:00]   26640/40915 views (65.1%) elapsed=562s rate=47.4 views/s gpu_util_mean_so_far=96%
+[07:57:44]   28712/40915 views (70.2%) elapsed=606s rate=47.4 views/s gpu_util_mean_so_far=96%
+[07:58:28]   30784/40915 views (75.2%) elapsed=650s rate=47.4 views/s gpu_util_mean_so_far=96%
+[07:59:11]   32856/40915 views (80.3%) elapsed=694s rate=47.4 views/s gpu_util_mean_so_far=96%
+[07:59:55]   34928/40915 views (85.4%) elapsed=737s rate=47.4 views/s gpu_util_mean_so_far=96%
+[08:00:39]   37000/40915 views (90.4%) elapsed=781s rate=47.4 views/s gpu_util_mean_so_far=96%
+[08:01:22]   39072/40915 views (95.5%) elapsed=825s rate=47.4 views/s gpu_util_mean_so_far=96%
+[08:02:01] ====================================================================================================
+[08:02:01] DONE mode=full n_views=40915 gpu_batch=296 num_workers=10 resumed_from=0
+[08:02:01] wall clock (this invocation): 863.4s (47.4 views/s combined both backbones)
+[08:02:01] mean GPU utilization: 96.4%  (n_samples=842)
+[08:02:01] EVA-02   peak VRAM: 17127.2 MiB | pooled-norm mean/std: 1013.812 / 23.637
+[08:02:01] SigLIP2  peak VRAM: 14797.2 MiB | pooled-norm mean/std: 16.829 / 1.051
+[08:02:01] outputs written to: data/processed/features_valjitter
