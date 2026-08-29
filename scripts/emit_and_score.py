@@ -184,9 +184,8 @@ def gate_0c(gt_dict):
          "--predictions", str(out_path)],
         capture_output=True, text=True, cwd=str(ROOT),
     )
-    print(cli.stdout[-1500:])
     if cli.returncode != 0:
-        print("CLI STDERR:", cli.stderr[-1500:])
+        print("CLI FAILED, stderr tail:", cli.stderr[-500:])
     cli_macro = None
     for line in cli.stdout.splitlines():
         if line.startswith("macro mAP (all"):
@@ -352,79 +351,286 @@ def run_part2(gt_dict):
           "column is the number to watch, not the images_capped column, which is near-zero here "
           "by construction.")
 
-    # ------------------------------------------------------------------
-    # 2b: tau sweep at chosen k
-    # ------------------------------------------------------------------
-    print(f"\n--- 2b: tau sweep at k={chosen_k} (beta=0, forced_group=none, view-level priors) ---")
-    tau_values = [0.0, 0.25, 0.5, 0.75, 1.0]
-    b_results = {}
-    print(f"{'tau':>5} {'mAP_all':>9} {'mAP_sel':>9} {'n_zero_pred':>11}")
-    for tau in tau_values:
-        preds, cap_stats, _ = emit_predictions(
-            logits_recommended, rows, tau=tau, k=chosen_k, beta=0.0,
-            forced_group=set(), log_priors=log_priors_view,
-        )
-        res = score_quiet(gt_dict, preds)
-        print(f"{tau:>5.2f} {res['macro_map_all']:>9.4f} {res['macro_map_selection']:>9.4f} "
-              f"{res['n_zero_pred_classes']:>11}")
-        b_results[tau] = res
-    chosen_tau = max(tau_values, key=lambda t: b_results[t]["macro_map_all"])
-    print(f"\nchosen tau = {chosen_tau}  (best macro_mAP_all)")
+    print(f"\nNOTE (superseding this run's original 2b-2d): k is not a free parameter once a real "
+          f"detector is in front of the cap -- at k=10 tau and forced_group are being tested where "
+          f"they have nothing left to promote (top-10 already contains it), which reads as 'no "
+          f"effect' but is actually 'not tested at the k where these techniques are designed to "
+          f"operate (k=1-3)'. See run_part2_kcoupled() for the corrected sweep across k in "
+          f"{{1,2,3,10}}.")
+
+    return dict(rows=rows, name_by_id=name_by_id, log_priors_view=log_priors_view,
+                probe_recommended=probe_recommended, logits_recommended=logits_recommended,
+                a_results=a_results, chosen_k_2a=chosen_k)
+
+
+RARE_CLASSES = [16, 17, 18, 23, 30, 31, 32, 33]  # the 8 K=64 rare classes
+WHITE_FOAM_CLASSES = sorted({15, 19, 22, 26, 28, 29})
+KCOUPLED_K_VALUES = [1, 2, 3, 10]
+TAU_VALUES = [0.0, 0.25, 0.5, 0.75, 1.0]
+
+
+def run_part2_kcoupled(gt_dict, rows, name_by_id, log_priors_view):
+    """Reruns 2b (tau) and 2c (forced_group) at k in {1,2,3,10} instead of
+    only at the oracle-picked k=10 -- at k=10, median-1-instance oracle
+    boxes mean top-10 already contains whatever tau/forced-emission would
+    promote, so the original run couldn't distinguish 'no effect' from
+    'no room left to have an effect'. tau and forced_group are selected
+    independently PER k (each k's own best tau, then that k's own best
+    forced_group at that tau) -- they are not globally fixed."""
+    print("\n" + "=" * 70)
+    print("PART 2 RERUN -- tau and forced_group are coupled to k")
+    print("=" * 70)
+
+    probes = {name: load_probe(name) for name in PROBE_CHECKPOINTS}
+    logits_by_probe = {name: compute_probe_logits_for_rows(p, rows) for name, p in probes.items()}
 
     # ------------------------------------------------------------------
-    # 2c: forced group at chosen (k, tau)
+    # 2b rerun: tau sweep at each k (recommended probe, forced_group=none)
     # ------------------------------------------------------------------
-    print(f"\n--- 2c: forced_group at k={chosen_k}, tau={chosen_tau} (beta=0) ---")
-    affected = sorted({15, 22, 26, 28, 29, 19})
-    c_results = {}
-    for name, group in FORCED_GROUPS.items():
-        preds, cap_stats, _ = emit_predictions(
-            logits_recommended, rows, tau=chosen_tau, k=chosen_k, beta=0.0,
-            forced_group=group, log_priors=log_priors_view,
-        )
-        res = score_quiet(gt_dict, preds)
-        c_results[name] = dict(result=res, cap_stats=cap_stats)
-        print(f"{name:>8} group={sorted(group) if group else '{}'}  "
-              f"mAP_all={res['macro_map_all']:.4f}  mAP_sel={res['macro_map_selection']:.4f}  "
-              f"imgs_capped={cap_stats['n_images_capped']}")
+    print(f"\n--- 2b rerun: tau sweep at k in {KCOUPLED_K_VALUES} "
+          f"({RECOMMENDED_PROBE}, forced_group=none) ---")
+    tau_results = {}
+    for k in KCOUPLED_K_VALUES:
+        tau_results[k] = {}
+        row_str = f"  k={k:<2}"
+        for tau in TAU_VALUES:
+            preds, _, _ = emit_predictions(
+                logits_by_probe[RECOMMENDED_PROBE], rows, tau=tau, k=k, beta=0.0,
+                forced_group=set(), log_priors=log_priors_view,
+            )
+            res = score_quiet(gt_dict, preds)
+            tau_results[k][tau] = res
+            row_str += f"  tau={tau:.2f}:{res['macro_map_all']:.4f}"
+        print(row_str)
 
-    print("\nper-class AP delta for the six white-foam-group classes (vs forced_group=none):")
-    print(f"{'id':>3} {'class':<24} {'AP_none':>9} {'AP_old4':>9} {'AP_new6':>9} "
-          f"{'d_old4':>8} {'d_new6':>8}")
-    for c in affected:
-        ap_none = c_results["none"]["result"]["ap_per_class"].get(c, -1.0)
-        ap_old = c_results["old_4"]["result"]["ap_per_class"].get(c, -1.0)
-        ap_new = c_results["new_6"]["result"]["ap_per_class"].get(c, -1.0)
-        print(f"{c:>3} {name_by_id[c]:<24} {ap_none:>9.4f} {ap_old:>9.4f} {ap_new:>9.4f} "
-              f"{ap_old - ap_none:>+8.4f} {ap_new - ap_none:>+8.4f}")
+    best_tau_by_k = {k: max(TAU_VALUES, key=lambda t: tau_results[k][t]["macro_map_all"])
+                      for k in KCOUPLED_K_VALUES}
+    print(f"\nbest tau per k: {best_tau_by_k}")
 
-    chosen_group_name = max(c_results, key=lambda n: c_results[n]["result"]["macro_map_all"])
-    chosen_group = FORCED_GROUPS[chosen_group_name]
-    print(f"\nchosen forced_group = {chosen_group_name} {sorted(chosen_group)}  (best macro_mAP_all)")
+    print(f"\nper-class AP delta (k's own best tau vs tau=0) for the 8 rare (K=64) classes:")
+    header = f"{'id':>3} {'class':<28}" + "".join(f" {'k='+str(k):>10}" for k in KCOUPLED_K_VALUES)
+    print(header)
+    for c in RARE_CLASSES:
+        row = f"{c:>3} {name_by_id[c]:<28}"
+        for k in KCOUPLED_K_VALUES:
+            bt = best_tau_by_k[k]
+            ap0 = tau_results[k][0.0]["ap_per_class"].get(c, -1.0)
+            apb = tau_results[k][bt]["ap_per_class"].get(c, -1.0)
+            row += f" {apb - ap0:>+10.4f}"
+        print(row)
 
     # ------------------------------------------------------------------
-    # 2d: final config, both probes, full per-class table
+    # 2c rerun: forced_group sweep at each k, at that k's own best tau
     # ------------------------------------------------------------------
-    print(f"\n--- 2d: final config (k={chosen_k}, tau={chosen_tau}, "
-          f"forced_group={chosen_group_name}) on both probes ---")
-    final_results = {}
-    for cfg_name in PROBE_CHECKPOINTS:
-        if cfg_name == RECOMMENDED_PROBE:
-            p, lg = probe_recommended, logits_recommended
-        else:
-            p = load_probe(cfg_name)
-            lg = compute_probe_logits_for_rows(p, rows)
-        preds, cap_stats, _ = emit_predictions(
-            lg, rows, tau=chosen_tau, k=chosen_k, beta=0.0,
-            forced_group=chosen_group, log_priors=log_priors_view,
-        )
-        res = evaluate_report(gt_dict, preds, title=f"Part 2d final: {cfg_name}",
-                               stream=sys.stdout, show_iou50=False)
-        final_results[cfg_name] = dict(result=res, cap_stats=cap_stats)
-        print(f"cap stats for {cfg_name}: {cap_stats}")
+    print(f"\n--- 2c rerun: forced_group at k in {KCOUPLED_K_VALUES}, each k's own best tau ---")
+    forced_results = {}
+    for k in KCOUPLED_K_VALUES:
+        bt = best_tau_by_k[k]
+        forced_results[k] = {}
+        row_str = f"  k={k:<2} tau={bt:.2f}"
+        for name, group in FORCED_GROUPS.items():
+            preds, _, _ = emit_predictions(
+                logits_by_probe[RECOMMENDED_PROBE], rows, tau=bt, k=k, beta=0.0,
+                forced_group=group, log_priors=log_priors_view,
+            )
+            res = score_quiet(gt_dict, preds)
+            forced_results[k][name] = res
+            row_str += f"  {name}:{res['macro_map_all']:.4f}"
+        print(row_str)
 
-    return dict(k=chosen_k, tau=chosen_tau, forced_group=chosen_group_name,
-                a=a_results, b=b_results, c=c_results, d=final_results)
+    best_group_by_k = {k: max(FORCED_GROUPS, key=lambda n: forced_results[k][n]["macro_map_all"])
+                        for k in KCOUPLED_K_VALUES}
+    print(f"\nbest forced_group per k: {best_group_by_k}")
+
+    print(f"\nper-class AP delta (k's chosen group vs none) for the six white-foam classes:")
+    header = f"{'id':>3} {'class':<24}" + "".join(f" {'k='+str(k):>10}" for k in KCOUPLED_K_VALUES)
+    print(header)
+    for c in WHITE_FOAM_CLASSES:
+        row = f"{c:>3} {name_by_id[c]:<24}"
+        for k in KCOUPLED_K_VALUES:
+            g = best_group_by_k[k]
+            ap_none = forced_results[k]["none"]["ap_per_class"].get(c, -1.0)
+            ap_g = forced_results[k][g]["ap_per_class"].get(c, -1.0)
+            row += f" {ap_g - ap_none:>+10.4f}"
+        print(row)
+
+    # ------------------------------------------------------------------
+    # 3: both probes at each k, at that k's chosen (tau, forced_group)
+    # ------------------------------------------------------------------
+    print(f"\n--- final table: (k, probe) at each k's chosen (tau, forced_group) ---")
+    print(f"{'k':>3} {'probe':<24} {'tau':>5} {'forced_group':<10} {'mAP_all':>9} {'mAP_sel':>9}")
+    final = {}
+    for k in KCOUPLED_K_VALUES:
+        bt = best_tau_by_k[k]
+        bg_name = best_group_by_k[k]
+        bg = FORCED_GROUPS[bg_name]
+        for probe_name in PROBE_CHECKPOINTS:
+            preds, cap_stats, _ = emit_predictions(
+                logits_by_probe[probe_name], rows, tau=bt, k=k, beta=0.0,
+                forced_group=bg, log_priors=log_priors_view,
+            )
+            res = score_quiet(gt_dict, preds)
+            final[(k, probe_name)] = dict(result=res, cap_stats=cap_stats,
+                                           tau=bt, forced_group=bg_name)
+            print(f"{k:>3} {probe_name:<24} {bt:>5.2f} {bg_name:<10} "
+                  f"{res['macro_map_all']:>9.4f} {res['macro_map_selection']:>9.4f}")
+
+    return dict(best_tau_by_k=best_tau_by_k, best_group_by_k=best_group_by_k, final=final,
+                logits_by_probe=logits_by_probe)
+
+
+VALJITTER_FEATURES_DIR = ROOT / "data/processed/features_valjitter"
+VALJITTER_MANIFEST_PATH = ROOT / "configs/val_jitter_manifest.parquet"
+DIAGNOSTIC_BAND = 6  # sub-0.5-IoU: false positives regardless of predicted class, never tune on it
+BETA_SWEEP_BANDS = (4, 5, 6)
+BETA_VALUES = (0.0, 0.5, 1.0)
+
+
+def build_band_rows(vj_full, band_idx):
+    """rows for one band (1-6) of val_jitter_manifest, BOTH kinds, with a
+    bbox_x/y/w/h column set per src.emit's conventions: foreground uses
+    the band's PERTURBED box (sim_bbox_*); background has no real bbox, so
+    uses emit.background_box_from_square on the crop's own square
+    (Correction 4: box_side = square_side / context_scale, not the full
+    padded square)."""
+    rows = vj_full[vj_full["band_idx"] == band_idx].reset_index(drop=True)
+    is_fg = (rows["kind"] == "foreground").to_numpy()
+
+    bbox_x = np.empty(len(rows)); bbox_y = np.empty(len(rows))
+    bbox_w = np.empty(len(rows)); bbox_h = np.empty(len(rows))
+
+    fg_idx = np.where(is_fg)[0]
+    bbox_x[fg_idx] = rows["sim_bbox_x"].to_numpy()[fg_idx]
+    bbox_y[fg_idx] = rows["sim_bbox_y"].to_numpy()[fg_idx]
+    bbox_w[fg_idx] = rows["sim_bbox_w"].to_numpy()[fg_idx]
+    bbox_h[fg_idx] = rows["sim_bbox_h"].to_numpy()[fg_idx]
+
+    bg_idx = np.where(~is_fg)[0]
+    cx = rows["square_cx"].to_numpy()[bg_idx].astype(np.float64)
+    cy = rows["square_cy"].to_numpy()[bg_idx].astype(np.float64)
+    side = rows["square_side"].to_numpy()[bg_idx].astype(np.float64)
+    bx, by, bw, bh = emit.background_box_from_square(cx, cy, side)
+    bbox_x[bg_idx] = bx; bbox_y[bg_idx] = by; bbox_w[bg_idx] = bw; bbox_h[bg_idx] = bh
+
+    return rows.assign(bbox_x=bbox_x, bbox_y=bbox_y, bbox_w=bbox_w, bbox_h=bbox_h)
+
+
+def compute_probe_logits_for_valjitter_rows(probe, rows, feat_idx_cache, raw_cache):
+    key = probe["rep"]
+    if key not in raw_cache:
+        raw_cache[key] = np.load(VALJITTER_FEATURES_DIR / f"features_{key}.npy", mmap_mode="r")
+    X = emit.join_features_by_view_id(rows, feat_idx_cache, raw_cache[key])
+    return compute_logits(probe, X)
+
+
+def score_band(gt_dict, probe, rows, tau, k, beta, forced_group, log_priors,
+               feat_idx_cache, raw_cache, include_background=True):
+    if not include_background:
+        rows = rows[rows["kind"] == "foreground"].reset_index(drop=True)
+    logits = compute_probe_logits_for_valjitter_rows(probe, rows, feat_idx_cache, raw_cache)
+    preds, cap_stats, p_bg = emit_predictions(logits, rows, tau, k, beta, forced_group, log_priors)
+    res = score_quiet(gt_dict, preds)
+    mean_achieved_iou = rows.loc[rows["kind"] == "foreground", "achieved_iou"].mean()
+    return res, cap_stats, mean_achieved_iou
+
+
+def run_part3(gt_dict, probe_names, kcoupled, log_priors_view):
+    """kcoupled: the dict returned by run_part2_kcoupled -- supplies each
+    k's chosen (tau, forced_group), tuned on oracle boxes in Part 2, and
+    carried over unchanged here (not re-tuned per probe)."""
+    print("\n" + "=" * 70)
+    print("PART 3 -- JITTER-BAND CURVE")
+    print("=" * 70)
+
+    vj_full = pd.read_parquet(VALJITTER_MANIFEST_PATH)
+    feat_idx_cache = pd.read_parquet(VALJITTER_FEATURES_DIR / "features_index.parquet")
+    raw_cache = {}
+    band_rows = {b: build_band_rows(vj_full, b) for b in range(1, 7)}
+
+    probes = {name: load_probe(name) for name in probe_names}
+    best_tau_by_k = kcoupled["best_tau_by_k"]
+    best_group_by_k = kcoupled["best_group_by_k"]
+
+    band_results = {}  # (probe, k, band, with_bg) -> (res, cap_stats, mean_iou)
+    for probe_name in probe_names:
+        probe = probes[probe_name]
+        for k in (3, 10):
+            tau = best_tau_by_k[k]
+            forced_group = FORCED_GROUPS[best_group_by_k[k]]
+            print(f"\n--- {probe_name}, k={k} (tau={tau}, forced_group={best_group_by_k[k]}), "
+                  f"beta=0 ---")
+            print(f"{'band':>4} {'mean_iou':>9} {'mAP_all(+bg)':>13} {'mAP_all(-bg)':>13} "
+                  f"{'imgs_capped(+bg)':>17}")
+            for band in range(1, 7):
+                res_with, cap_with, mean_iou = score_band(
+                    gt_dict, probe, band_rows[band], tau, k, 0.0, forced_group, log_priors_view,
+                    feat_idx_cache, raw_cache, include_background=True)
+                res_without, cap_without, _ = score_band(
+                    gt_dict, probe, band_rows[band], tau, k, 0.0, forced_group, log_priors_view,
+                    feat_idx_cache, raw_cache, include_background=False)
+                tag = "  (diagnostic, IoU<0.5)" if band == DIAGNOSTIC_BAND else ""
+                print(f"{band:>4} {mean_iou:>9.4f} {res_with['macro_map_all']:>13.4f} "
+                      f"{res_without['macro_map_all']:>13.4f} {cap_with['n_images_capped']:>17}{tag}")
+                band_results[(probe_name, k, band, True)] = (res_with, cap_with, mean_iou)
+                band_results[(probe_name, k, band, False)] = (res_without, cap_without, mean_iou)
+
+    # ------------------------------------------------------------------
+    # beta sweep on bands 4-6 only, WITH background rows (that's where the
+    # (1-p_bg)**beta multiplier actually has something to act on)
+    # ------------------------------------------------------------------
+    beta_results = {}  # (probe, k) -> {band: {beta: res}}
+    tau_recheck = {}
+    for probe_name in probe_names:
+        probe = probes[probe_name]
+        for k in (3, 10):
+            tau = best_tau_by_k[k]
+            forced_group = FORCED_GROUPS[best_group_by_k[k]]
+            print(f"\n--- beta sweep, {probe_name}, k={k}, tau={tau}, "
+                  f"forced_group={best_group_by_k[k]}, bands {BETA_SWEEP_BANDS} (band {DIAGNOSTIC_BAND} diagnostic) ---")
+            beta_results[(probe_name, k)] = {}
+            per_beta_avg = {}
+            for beta in BETA_VALUES:
+                row_str = f"  beta={beta:.1f}"
+                per_band = {}
+                for band in BETA_SWEEP_BANDS:
+                    res, _, _ = score_band(gt_dict, probe, band_rows[band], tau, k, beta,
+                                            forced_group, log_priors_view, feat_idx_cache, raw_cache,
+                                            include_background=True)
+                    per_band[band] = res["macro_map_all"]
+                    row_str += f"  band{band}:{res['macro_map_all']:.4f}"
+                beta_results[(probe_name, k)][beta] = per_band
+                tunable_avg = (per_band[4] + per_band[5]) / 2.0  # exclude diagnostic band 6 from selection
+                per_beta_avg[beta] = tunable_avg
+                row_str += f"  (avg bands 4-5={tunable_avg:.4f})"
+                print(row_str)
+            chosen_beta = max(BETA_VALUES, key=lambda b: per_beta_avg[b])
+            print(f"  chosen beta = {chosen_beta} (best avg macro_mAP_all over bands 4-5, "
+                  f"band {DIAGNOSTIC_BAND} excluded from selection)")
+
+            # tau recheck at chosen beta: the two tau values adjacent to
+            # this k's previously-chosen tau, re-evaluated at chosen_beta
+            tau_idx = TAU_VALUES.index(tau)
+            neighbors = [TAU_VALUES[i] for i in (tau_idx - 1, tau_idx + 1) if 0 <= i < len(TAU_VALUES)]
+            print(f"  tau recheck at beta={chosen_beta}: previous tau={tau}, neighbors={neighbors}")
+            recheck_scores = {tau: per_beta_avg[chosen_beta]}
+            for nb in neighbors:
+                row_avgs = []
+                for band in (4, 5):
+                    res, _, _ = score_band(gt_dict, probe, band_rows[band], nb, k, chosen_beta,
+                                            forced_group, log_priors_view, feat_idx_cache, raw_cache,
+                                            include_background=True)
+                    row_avgs.append(res["macro_map_all"])
+                recheck_scores[nb] = sum(row_avgs) / len(row_avgs)
+            best_after_recheck = max(recheck_scores, key=lambda t: recheck_scores[t])
+            moved = best_after_recheck != tau
+            print(f"  recheck scores (avg bands 4-5): {recheck_scores}")
+            print(f"  optimum {'MOVED to tau=' + str(best_after_recheck) if moved else 'did NOT move'} "
+                  f"after fixing beta={chosen_beta}")
+            tau_recheck[(probe_name, k)] = dict(chosen_beta=chosen_beta, neighbors=neighbors,
+                                                 recheck_scores=recheck_scores, moved=moved,
+                                                 best_after_recheck=best_after_recheck)
+
+    return dict(band_results=band_results, beta_results=beta_results, tau_recheck=tau_recheck)
 
 
 def main():
@@ -449,10 +655,30 @@ def main():
         sys.exit(1)
 
     part2 = run_part2(gt_dict)
+    kcoupled = run_part2_kcoupled(gt_dict, part2["rows"], part2["name_by_id"], part2["log_priors_view"])
 
-    print("\nPart 2 complete. Stopping here per session instructions "
-          "(Part 3/4 not yet implemented).")
-    return part2
+    # decide which probe(s) Part 3 runs: siglip2_pooled__P2 unless the
+    # rerun shows meanpool leading at a LOW k (1, 2, or 3) -- the whole
+    # point of the rerun is that low-k is where the pooled-vs-meanpool
+    # top-3 argument is actually exercised, not averaged away at k=10.
+    low_k_meanpool_leads = any(
+        kcoupled["final"][(k, "siglip2_meanpool__P3")]["result"]["macro_map_all"]
+        > kcoupled["final"][(k, "siglip2_pooled__P2")]["result"]["macro_map_all"]
+        for k in (1, 2, 3)
+    )
+    if low_k_meanpool_leads:
+        part3_probes = ["siglip2_pooled__P2", "siglip2_meanpool__P3"]
+        print("\nPart 2 rerun shows siglip2_meanpool__P3 leading at some low k -- "
+              "running Part 3 for BOTH probes.")
+    else:
+        part3_probes = ["siglip2_pooled__P2"]
+        print("\nPart 2 rerun confirms siglip2_pooled__P2 at low k -- "
+              "running Part 3 for siglip2_pooled__P2 only.")
+
+    part3 = run_part3(gt_dict, part3_probes, kcoupled, part2["log_priors_view"])
+
+    print("\nPart 3 complete. Stopping here per session instructions (Part 4 not yet implemented).")
+    return dict(part2=part2, kcoupled=kcoupled, part3=part3)
 
 
 if __name__ == "__main__":
