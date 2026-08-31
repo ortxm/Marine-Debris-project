@@ -1,0 +1,20 @@
+{
+  "train": {
+    "n_images": 12785,
+    "n_annotations": 27357,
+    "n_symlinks_resolved": 12785,
+    "n_missing_source_files": 0
+  },
+  "valid": {
+    "n_images": 2342,
+    "n_annotations": 4831,
+    "n_symlinks_resolved": 2342,
+    "n_missing_source_files": 0
+  },
+  "n_dropped_degenerate_annotations": 1,
+  "degenerate_ann_ids": [
+    19903
+  ],
+  "foreground_category_id": 1,
+  "no_image_in_both_splits": true
+}
