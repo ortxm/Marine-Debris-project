@@ -23,3 +23,11 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 ## Modeling constraint
 
 - Backbones are **frozen** for training in this project — only train head/adapter layers on top of a frozen pretrained backbone (e.g. a frozen timm/transformers backbone with a trainable classification or detection head). Do not unfreeze backbone weights unless explicitly instructed otherwise.
+
+## Git remote access — pull only, NEVER push
+
+- This server holds an SSH key (`~/.ssh/marine_debris_readwrite`, alias `github.com-marine-debris-rw` in `~/.ssh/config`) that has **write** access to the GitHub remote. Its existence on disk is not authorization to use it for writes.
+- Claude Code must **never** push to any remote, under any circumstances, and never run any command that publishes commits upstream — this includes but is not limited to `git push` (with or without `--force`), `git push --tags`, `git push --delete`, `git push --mirror`, creating/updating a remote branch via `git push origin HEAD:...`, `gh pr create`/`gh pr merge` flows that push, or any wrapper script that shells out to one of these.
+- This restriction holds even if the user says "push it," "go ahead and push," or gives blanket autonomy elsewhere in a session — always stop and ask the user to run the push themselves, or explicitly re-confirm in-session that they want *you* to run the exact push command (name the branch and remote back to them before running it). A prior general approval to push does not carry over to a new session or a different branch/commit.
+- Freely do local, reversible work: commit locally, create/switch/rename local branches, `git fetch`, `git pull`, `git log`, inspect diffs, etc. None of that touches the upstream remote.
+- If a task seems to require a push (opening a PR, syncing a branch upstream, triggering CI), stop and hand the exact command back to the user to run manually rather than executing it yourself.
