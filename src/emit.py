@@ -95,10 +95,20 @@ def adjust_logits(logits35, tau, log_priors):
     return adj
 
 
-def emit_for_rows(logits35, tau, k, beta, forced_group, log_priors):
+def emit_for_rows(logits35, tau, k, beta, forced_group, log_priors, p_objectness=None):
     """logits35: (N, 35) raw probe logits, one row per candidate box.
     forced_group: a set of category_ids (possibly empty) -- pass an empty
     set (not None) to disable forced-group emission.
+
+    p_objectness: optional (N,) array of per-box detector confidence in
+      [0, 1], multiplied into score alongside p_class and
+      (1 - p_bg) ** beta. Defaults to 1.0 for every row when omitted
+      (None) -- this pipeline has no detector wired in yet, and every
+      existing call site (oracle-box and val-jitter runs) omits this
+      argument, so their scores are unaffected: multiplying by an
+      all-ones array is a no-op. Added as a hook for a future detector to
+      supply its own per-box confidence without restructuring this
+      function's signature or any existing caller.
 
     Returns (per_row_dets, p_background):
       per_row_dets -- list of length N; each element is a list of
@@ -113,6 +123,15 @@ def emit_for_rows(logits35, tau, k, beta, forced_group, log_priors):
         raise ValueError("k must be >= 1")
     if logits35.shape[1] != N_CLASSES:
         raise ValueError(f"expected {N_CLASSES}-way logits, got shape {logits35.shape}")
+
+    if p_objectness is None:
+        p_obj = np.ones(logits35.shape[0], dtype=np.float64)
+    else:
+        p_obj = np.asarray(p_objectness, dtype=np.float64)
+        if p_obj.shape[0] != logits35.shape[0]:
+            raise ValueError(
+                f"p_objectness length {p_obj.shape[0]} != logits35 rows {logits35.shape[0]}"
+            )
 
     adj = adjust_logits(logits35, tau, log_priors)
     probs = softmax(adj, axis=1)
@@ -132,7 +151,7 @@ def emit_for_rows(logits35, tau, k, beta, forced_group, log_priors):
                 if c not in existing:
                     cats.append(c)
                     existing.add(c)
-        mult = (1.0 - p_bg[i]) ** beta
+        mult = (1.0 - p_bg[i]) ** beta * p_obj[i]
         per_row_dets.append([(int(c), float(p_real[i, c] * mult)) for c in cats])
 
     return per_row_dets, p_bg
