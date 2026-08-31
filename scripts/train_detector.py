@@ -65,6 +65,19 @@ DEFAULT_OUTPUT_DIR = REPO / "runs/rfdetr_medium_1024"
 
 RESOLUTION = 1024
 CHECKPOINT_INTERVAL = 1
+# multi_scale=True (TrainConfig default) + do_random_resize_via_padding=False (also default)
+# means skip_random_resize=True, which makes compute_multi_scale_scales(resolution=1024,
+# expanded_scales=True, patch_size=16, num_windows=2) build an 11-value range [864..1184] and
+# then take ONLY scales[-1]=1184 -- a FIXED train-time square resize 15.6% larger than
+# resolution, verified against datasets/coco.py. predict()/eval both resize to
+# model_config.resolution (1024) exactly, with no reference to this scale list at all, so
+# training would silently run at a different scale than every eval/inference path.
+# positional_encoding_size=1024//16=64 assumes patches are computed at 1024; multi_scale=False
+# makes make_coco_transforms_square_div_64 use scales=[resolution]=[1024] unconditionally
+# (coco.py, before the `if multi_scale:` branch), matching PE and inference exactly. Validation
+# is unaffected either way -- _build_torchvision_pipeline hardcodes Resize((resolution,
+# resolution)) for the val/test/val_speed branch regardless of the scales list.
+MULTI_SCALE = False
 DEFAULT_BATCH_SIZE = 4
 DEFAULT_GRAD_ACCUM = 4
 # This card recorded a transient allocator OOM at a ~17GB footprint in an earlier session (it
@@ -212,7 +225,7 @@ def main():
     with open(args.log, "a") as f:
         f.write(json.dumps(dict(
             event="launch", epochs=args.epochs, batch_size=batch_size, grad_accum_steps=grad_accum_steps,
-            resolution=RESOLUTION, checkpoint_interval=CHECKPOINT_INTERVAL, resume=resume_path,
+            resolution=RESOLUTION, multi_scale=MULTI_SCALE, checkpoint_interval=CHECKPOINT_INTERVAL, resume=resume_path,
             smoke_max_steps=args.smoke_max_steps, smoke_limit_val_batches=args.smoke_limit_val_batches,
             output_dir=str(output_dir),
         )) + "\n")
@@ -225,6 +238,7 @@ def main():
         grad_accum_steps=grad_accum_steps,
         checkpoint_interval=CHECKPOINT_INTERVAL,
         resume=resume_path,
+        multi_scale=MULTI_SCALE,  # forces train square-resize to exactly RESOLUTION -- see comment above
         train_log_on_step=True,  # required so trainer.callback_metrics has fresh per-step loss values for the logger
     )
 
