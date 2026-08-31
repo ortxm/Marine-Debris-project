@@ -1,0 +1,9 @@
+Traceback (most recent call last):
+  File "/root/project/scripts/train_detector.py", line 207, in <module>
+    main()
+  File "/root/project/scripts/train_detector.py", line 167, in main
+    logger_cb = install_iteration_logger(args.log, args.log_every, args.smoke_max_steps)
+                ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/root/project/scripts/train_detector.py", line 69, in install_iteration_logger
+    import pytorch_lightning as pl
+ModuleNotFoundError: No module named 'pytorch_lightning'

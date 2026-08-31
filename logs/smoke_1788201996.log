@@ -1,0 +1,5 @@
+usage: train_detector.py [-h] --epochs EPOCHS [--output-dir OUTPUT_DIR]
+                         [--resume-from RESUME_FROM] [--no-resume]
+                         [--fallback-small-batch] [--log-every LOG_EVERY]
+                         --log LOG [--smoke-max-steps SMOKE_MAX_STEPS]
+train_detector.py: error: unrecognized arguments: --batch-size 8 --grad-accum-steps 2

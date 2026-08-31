@@ -1,0 +1,122 @@
+[2026-08-31 19:13:25] [INFO] rf-detr - File /root/.roboflow/models/rf-detr-medium.pth already exists with correct MD5 hash.
+[2026-08-31 19:13:25] [WARNING] rf-detr - Using a different number of positional encodings than DINOv2, which means we're not loading DINOv2 backbone weights. This is not a problem if finetuning a pretrained RF-DETR model.
+[2026-08-31 19:13:25] [WARNING] rf-detr - Using patch size 16 instead of 14, which means we're not loading DINOv2 backbone weights. This is not a problem if finetuning a pretrained RF-DETR model.
+[2026-08-31 19:13:26] [INFO] rf-detr - File /root/.roboflow/models/rf-detr-medium.pth already exists with correct MD5 hash.
+[2026-08-31 19:13:28] [WARNING] rf-detr - Using a different number of positional encodings than DINOv2, which means we're not loading DINOv2 backbone weights. This is not a problem if finetuning a pretrained RF-DETR model.
+[2026-08-31 19:13:28] [WARNING] rf-detr - Using patch size 16 instead of 14, which means we're not loading DINOv2 backbone weights. This is not a problem if finetuning a pretrained RF-DETR model.
+[2026-08-31 19:13:29] [INFO] rf-detr - File /root/.roboflow/models/rf-detr-medium.pth already exists with correct MD5 hash.
+[2026-08-31 19:13:30] [WARNING] rf-detr - Checkpoint has 90 classes but model is configured for 1. The detection head will be re-initialized to 1 classes.
+[2026-08-31 19:13:30] [WARNING] rf-detr - TensorBoard logging disabled: No module named 'tensorboard'. If using NumPy 2.x, ensure your TensorBoard installation is NumPy 2.0 compatible (the failure can originate from tensorboard.compat.tensorflow_stub). Install TensorBoard with: pip install tensorboard
+Using bfloat16 Automatic Mixed Precision (AMP)
+GPU available: True (cuda), used: True
+TPU available: False, using: 0 TPU cores
+💡 Tip: For seamless cloud logging and experiment tracking, try installing [litlogger](https://pypi.org/project/litlogger/) to enable LitLogger, which logs metrics and artifacts automatically to the Lightning Experiments platform.
+[2026-08-31 19:13:30] [INFO] rf-detr - Building Roboflow train dataset with square resize at resolution 1024
+[2026-08-31 19:13:30] [INFO] rf-detr - Using multi-scale training with square resize and scales: [1184]
+/opt/miniforge3/envs/rfdetr/lib/python3.12/site-packages/rfdetr/datasets/coco.py:1298: UserWarning: RF-DETR has changed the default training augmentation backend from Albumentations (cv2 INTER_LINEAR, no antialias) to torchvision (BILINEAR + antialias=True). Pixel values will differ slightly from previous versions; mAP may drift on existing benchmarks. To restore the previous behaviour, install rfdetr[augment] and pass aug_config=AUG_CONFIG from rfdetr.datasets.aug_configs.
+  transforms=make_coco_transforms_square_div_64(
+loading annotations into memory...
+Done (t=0.09s)
+creating index...
+index created!
+[2026-08-31 19:13:30] [INFO] rf-detr - Building Roboflow val dataset with square resize at resolution 1024
+[2026-08-31 19:13:30] [INFO] rf-detr - Using multi-scale training with square resize and scales: [1184]
+LOCAL_RANK: 0 - CUDA_VISIBLE_DEVICES: [0]
+Loading `train_dataloader` to estimate number of stepping batches.
+/opt/miniforge3/envs/rfdetr/lib/python3.12/site-packages/pytorch_lightning/utilities/_pytree.py:21: `isinstance(treespec, LeafSpec)` is deprecated, use `isinstance(treespec, TreeSpec) and treespec.is_leaf()` instead.
+loading annotations into memory...
+Done (t=0.02s)
+creating index...
+index created!
+/opt/miniforge3/envs/rfdetr/lib/python3.12/site-packages/pytorch_lightning/utilities/model_summary/model_summary.py:242: Precision bf16-mixed is not supported by the model summary.  Estimated model size in MB will not be accurate. Using 32 bits instead.
+┏━━━┳━━━━━━━━━━━━━┳━━━━━━━━━━━━━━┳━━━━━━━━┳━━━━━━━┳━━━━━━━┓
+┃   ┃ Name        ┃ Type         ┃ Params ┃ Mode  ┃ FLOPs ┃
+┡━━━╇━━━━━━━━━━━━━╇━━━━━━━━━━━━━━╇━━━━━━━━╇━━━━━━━╇━━━━━━━┩
+│ 0 │ model       │ LWDETR       │ 34.4 M │ train │     0 │
+│ 1 │ criterion   │ SetCriterion │      0 │ train │     0 │
+│ 2 │ postprocess │ PostProcess  │      0 │ train │     0 │
+└───┴─────────────┴──────────────┴────────┴───────┴───────┘
+Trainable params: 34.4 M                                                                                                                                    
+Non-trainable params: 0                                                                                                                                     
+Total params: 34.4 M                                                                                                                                        
+Total estimated model params size (MB): 137.770                                                                                                             
+Modules in train mode: 483                                                                                                                                  
+Modules in eval mode: 0                                                                                                                                     
+Total FLOPs: 0                                                                                                                                              
+               Val [1m([0mEpoch [1;36m1[0m/[1;36m1[0m[1m)[0m — Overall Metrics                
+┏━━━━━━━━━━━━━━━━━━━━━━━━━━┳━━━━━━━━┳━━━━━━━━━━━━━━━━━━━━━━━━━━┓
+┃           mAP            ┃  mAR   ┃         F1 sweep         ┃
+┡━━━━━━━━┯━━━━━━━━┯━━━━━━━━╇━━━━━━━━╇━━━━━━━━┯━━━━━━━━┯━━━━━━━━┩
+│ [1;92m50:95[0m  │   [1;36m50[0m   │   [1;36m75[0m   │  @[1;36m500[0m  │   F1   │  Prec  │ Recall │
+├────────┼────────┼────────┼────────┼────────┼────────┼────────┤
+│ [1;36m0.1255[0m │ [1;36m0.1514[0m │ [1;36m0.1514[0m │ [1;36m0.2808[0m │ [1;36m0.1176[0m │ [1;36m0.0717[0m │ [1;36m0.3269[0m │
+└────────┴────────┴────────┴────────┴────────┴────────┴────────┘
+[1;36m              Val (Epoch 1/1) — Per-class Metrics               [0m
+┏━━━━━━━━━━━━┳━━━━━━━━━━┳━━━━━━━━┳━━━━━━━━┳━━━━━━━━━━━┳━━━━━━━━┓
+┃[1;36m [0m[1;36mClass     [0m[1;36m [0m┃[1;36m [0m[1;36mAP 50:95[0m[1;36m [0m┃[1;36m [0m[1;36m    AR[0m[1;36m [0m┃[1;36m [0m[1;36m    F1[0m[1;36m [0m┃[1;36m [0m[1;36mPrecision[0m[1;36m [0m┃[1;36m [0m[1;36mRecall[0m[1;36m [0m┃
+┡━━━━━━━━━━━━╇━━━━━━━━━━╇━━━━━━━━╇━━━━━━━━╇━━━━━━━━━━━╇━━━━━━━━┩
+│[2m [0m[2mforeground[0m[2m [0m│   0.1255 │ 0.2808 │ 0.1176 │    0.0717 │ 0.3269 │
+└────────────┴──────────┴────────┴────────┴───────────┴────────┘
+               Val [1m([0mEpoch [1;36m1[0m/[1;36m1[0m[1m)[0m — Overall Metrics                
+┏━━━━━━━━━━━━━━━━━━━━━━━━━━┳━━━━━━━━┳━━━━━━━━━━━━━━━━━━━━━━━━━━┓
+┃           mAP            ┃  mAR   ┃         F1 sweep         ┃
+┡━━━━━━━━┯━━━━━━━━┯━━━━━━━━╇━━━━━━━━╇━━━━━━━━┯━━━━━━━━┯━━━━━━━━┩
+│ [1;92m50:95[0m  │   [1;36m50[0m   │   [1;36m75[0m   │  @[1;36m500[0m  │   F1   │  Prec  │ Recall │
+├────────┼────────┼────────┼────────┼────────┼────────┼────────┤
+│ [1;36m0.5428[0m │ [1;36m0.6478[0m │ [1;36m0.6101[0m │ [1;36m0.6813[0m │ [1;36m0.6932[0m │ [1;36m0.9062[0m │ [1;36m0.5613[0m │
+└────────┴────────┴────────┴────────┴────────┴────────┴────────┘
+[1;36m              Val (Epoch 1/1) — Per-class Metrics               [0m
+┏━━━━━━━━━━━━┳━━━━━━━━━━┳━━━━━━━━┳━━━━━━━━┳━━━━━━━━━━━┳━━━━━━━━┓
+┃[1;36m [0m[1;36mClass     [0m[1;36m [0m┃[1;36m [0m[1;36mAP 50:95[0m[1;36m [0m┃[1;36m [0m[1;36m    AR[0m[1;36m [0m┃[1;36m [0m[1;36m    F1[0m[1;36m [0m┃[1;36m [0m[1;36mPrecision[0m[1;36m [0m┃[1;36m [0m[1;36mRecall[0m[1;36m [0m┃
+┡━━━━━━━━━━━━╇━━━━━━━━━━╇━━━━━━━━╇━━━━━━━━╇━━━━━━━━━━━╇━━━━━━━━┩
+│[2m [0m[2mforeground[0m[2m [0m│   0.5428 │ 0.6813 │ 0.6932 │    0.9062 │ 0.5613 │
+└────────────┴──────────┴────────┴────────┴───────────┴────────┘
+[2026-08-31 19:13:51] [INFO] rf-detr - Best regular checkpoint saved to /root/project/runs/rfdetr_medium_1024_smoke_valcheck/checkpoint_best_regular.pth (epoch 0, monitor=val/mAP_50_95, value=0.542815)
+[2026-08-31 19:13:51] [INFO] rf-detr - Best EMA mAP improved to 0.5459 (epoch 0)
+`Trainer.fit` stopped: `max_epochs=1` reached.
+[2026-08-31 19:13:53] [INFO] rf-detr - Best total checkpoint saved from EMA (regular=0.5428, ema=0.5459)
+{
+  "event": "done",
+  "elapsed_s": 24.853503704071045,
+  "peak_vram_allocated_gb": 7.832638976,
+  "peak_vram_reserved_gb": 9.630121984,
+  "total_iters_this_run": 75,
+  "avg_iters_per_s_this_run": 3.01768317630463,
+  "output_dir_files": [
+    {
+      "name": "checkpoint_best_regular.pth",
+      "size_mb": 276.03
+    },
+    {
+      "name": "checkpoint_best_ema.pth",
+      "size_mb": 138.08
+    },
+    {
+      "name": "checkpoint_0.ckpt",
+      "size_mb": 552.03
+    },
+    {
+      "name": "metrics.csv",
+      "size_mb": 0.0
+    },
+    {
+      "name": "checkpoint_best_total.pth",
+      "size_mb": 138.06
+    },
+    {
+      "name": "last_ema.pth",
+      "size_mb": 138.07
+    },
+    {
+      "name": "training_config.json",
+      "size_mb": 0.0
+    }
+  ],
+  "resume_target_after_this_run": "runs/rfdetr_medium_1024_smoke_valcheck/checkpoint_0.ckpt"
+}
+2_step=0.0217 train/loss_bbox_enc=0.0563 train/loss_bbox_enc_step=0.0563 train/loss_bbox_step=0.0198 train/loss_ce=1.2233 train/loss_ce_0=1.2049 train/loss_ce_0_step=1.2049 train/loss_ce_1=1.2201 train/loss_ce_1_step=1.2201 train/loss_ce_2=1.2108 train/loss_ce_2_step=1.2108 train/loss_ce_enc=1.1165 train/loss_ce_enc_step=1.1165 train/loss_ce_step=1.2233 train/loss_giou=0.1615 train/loss_giou_0=0.1719 train/loss_giou_0_step=0.1719 train/loss_giou_1=0.1621 train/loss_giou_1_step=0.1621 train/loss_giou_2=0.1797 train/loss_giou_2_step=0.1797 train/loss_giou_enc=0.2345 train/loss_giou_enc_step=0.2345 train/loss_giou_step=0.1615 train/loss_step=8.5027 train/lr=0.0001 train/lr_max=0.0001 train/lr_min=0.0000
+iter=40 global_step=10 epoch=0 run_elapsed_s=7.0 imgs_per_s=25.71 iters_per_s=6.427 train/cardinality_error=1.2500 train/cardinality_error_0=1.2500 train/cardinality_error_0_step=1.2500 train/cardinality_error_1=1.2500 train/cardinality_error_1_step=1.2500 train/cardinality_error_2=1.2500 train/cardinality_error_2_step=1.2500 train/cardinality_error_enc=1.2500 train/cardinality_error_enc_step=1.2500 train/cardinality_error_step=1.2500 train/class_error=95.3846 train/class_error_step=95.3846 train/loss=16.1444 train/loss_bbox=0.2041 train/loss_bbox_0=0.3549 train/loss_bbox_0_step=0.3549 train/loss_bbox_1=0.2679 train/loss_bbox_1_step=0.2679 train/loss_bbox_2=0.2171 train/loss_bbox_2_step=0.2171 train/loss_bbox_enc=0.3728 train/loss_bbox_enc_step=0.3728 train/loss_bbox_step=0.2041 train/loss_ce=1.0137 train/loss_ce_0=0.8225 train/loss_ce_0_step=0.8225 train/loss_ce_1=0.9256 train/loss_ce_1_step=0.9256 train/loss_ce_2=0.9930 train/loss_ce_2_step=0.9930 train/loss_ce_enc=0.7835 train/loss_ce_enc_step=0.7835 train/loss_ce_step=1.0137 train/loss_giou=0.3700 train/loss_giou_0=0.4905 train/loss_giou_0_step=0.4905 train/loss_giou_1=0.4405 train/loss_giou_1_step=0.4405 train/loss_giou_2=0.3873 train/loss_giou_2_step=0.3873 train/loss_giou_enc=0.5728 train/loss_giou_enc_step=0.5728 train/loss_giou_step=0.3700 train/loss_step=16.1444 train/lr=0.0001 train/lr_max=0.0001 train/lr_min=0.0000
+iter=50 global_step=12 epoch=0 run_elapsed_s=8.8 imgs_per_s=22.55 iters_per_s=5.638 train/cardinality_error=1.2500 train/cardinality_error_0=1.2500 train/cardinality_error_0_step=1.2500 train/cardinality_error_1=1.2500 train/cardinality_error_1_step=1.2500 train/cardinality_error_2=1.2500 train/cardinality_error_2_step=1.2500 train/cardinality_error_enc=1.2500 train/cardinality_error_enc_step=1.2500 train/cardinality_error_step=1.2500 train/class_error=64.6154 train/class_error_step=64.6154 train/loss=11.7932 train/loss_bbox=0.1375 train/loss_bbox_0=0.1401 train/loss_bbox_0_step=0.1401 train/loss_bbox_1=0.1238 train/loss_bbox_1_step=0.1238 train/loss_bbox_2=0.1461 train/loss_bbox_2_step=0.1461 train/loss_bbox_enc=0.1751 train/loss_bbox_enc_step=0.1751 train/loss_bbox_step=0.1375 train/loss_ce=1.1457 train/loss_ce_0=1.1413 train/loss_ce_0_step=1.1413 train/loss_ce_1=1.1590 train/loss_ce_1_step=1.1590 train/loss_ce_2=1.1487 train/loss_ce_2_step=1.1487 train/loss_ce_enc=1.0084 train/loss_ce_enc_step=1.0084 train/loss_ce_step=1.1457 train/loss_giou=0.2374 train/loss_giou_0=0.2560 train/loss_giou_0_step=0.2560 train/loss_giou_1=0.2138 train/loss_giou_1_step=0.2138 train/loss_giou_2=0.2472 train/loss_giou_2_step=0.2472 train/loss_giou_enc=0.3339 train/loss_giou_enc_step=0.3339 train/loss_giou_step=0.2374 train/loss_step=11.7932 train/lr=0.0001 train/lr_max=0.0001 train/lr_min=0.0000
+iter=60 global_step=15 epoch=0 run_elapsed_s=10.4 imgs_per_s=24.47 iters_per_s=6.118 train/cardinality_error=1.0000 train/cardinality_error_0=1.0000 train/cardinality_error_0_step=1.0000 train/cardinality_error_1=1.0000 train/cardinality_error_1_step=1.0000 train/cardinality_error_2=1.0000 train/cardinality_error_2_step=1.0000 train/cardinality_error_enc=1.0000 train/cardinality_error_enc_step=1.0000 train/cardinality_error_step=1.0000 train/class_error=25.0000 train/class_error_step=25.0000 train/loss=9.4342 train/loss_bbox=0.0648 train/loss_bbox_0=0.0593 train/loss_bbox_0_step=0.0593 train/loss_bbox_1=0.0787 train/loss_bbox_1_step=0.0787 train/loss_bbox_2=0.0698 train/loss_bbox_2_step=0.0698 train/loss_bbox_enc=0.0899 train/loss_bbox_enc_step=0.0899 train/loss_bbox_step=0.0648 train/loss_ce=1.3305 train/loss_ce_0=1.2415 train/loss_ce_0_step=1.2415 train/loss_ce_1=1.2934 train/loss_ce_1_step=1.2934 train/loss_ce_2=1.3370 train/loss_ce_2_step=1.3370 train/loss_ce_enc=1.1947 train/loss_ce_enc_step=1.1947 train/loss_ce_step=1.3305 train/loss_giou=0.1034 train/loss_giou_0=0.1010 train/loss_giou_0_step=0.1010 train/loss_giou_1=0.1217 train/loss_giou_1_step=0.1217 train/loss_giou_2=0.1115 train/loss_giou_2_step=0.1115 train/loss_giou_enc=0.1745 train/loss_giou_enc_step=0.1745 train/loss_giou_step=0.1034 train/loss_step=9.4342 train/lr=0.0001 train/lr_max=0.0001 train/lr_min=0.0000
+iter=70 global_step=17 epoch=0 run_elapsed_s=12.1 imgs_per_s=23.73 iters_per_s=5.933 train/cardinality_error=1.5000 train/cardinality_error_0=1.5000 train/cardinality_error_0_step=1.5000 train/cardinality_error_1=1.5000 train/cardinality_error_1_step=1.5000 train/cardinality_error_2=1.5000 train/cardinality_error_2_step=1.5000 train/cardinality_error_enc=1.5000 train/cardinality_error_enc_step=1.5000 train/cardinality_error_step=1.5000 train/class_error=67.9487 train/class_error_step=67.9487 train/loss=13.9782 train/loss_bbox=0.1687 train/loss_bbox_0=0.1912 train/loss_bbox_0_step=0.1912 train/loss_bbox_1=0.2255 train/loss_bbox_1_step=0.2255 train/loss_bbox_2=0.1638 train/loss_bbox_2_step=0.1638 train/loss_bbox_enc=0.2156 train/loss_bbox_enc_step=0.2156 train/loss_bbox_step=0.1687 train/loss_ce=1.0056 train/loss_ce_0=0.9890 train/loss_ce_0_step=0.9890 train/loss_ce_1=0.9548 train/loss_ce_1_step=0.9548 train/loss_ce_2=1.0066 train/loss_ce_2_step=1.0066 train/loss_ce_enc=0.9220 train/loss_ce_enc_step=0.9220 train/loss_ce_step=1.0056 train/loss_giou=0.3851 train/loss_giou_0=0.4390 train/loss_giou_0_step=0.4390 train/loss_giou_1=0.4521 train/loss_giou_1_step=0.4521 train/loss_giou_2=0.4130 train/loss_giou_2_step=0.4130 train/loss_giou_enc=0.4488 train/loss_giou_enc_step=0.4488 train/loss_giou_step=0.3851 train/loss_step=13.9782 train/lr=0.0001 train/lr_max=0.0001 train/lr_min=0.0000
+{"event": "done", "elapsed_s": 24.853503704071045, "peak_vram_allocated_gb": 7.832638976, "peak_vram_reserved_gb": 9.630121984, "total_iters_this_run": 75, "avg_iters_per_s_this_run": 3.01768317630463, "output_dir_files": [{"name": "checkpoint_best_regular.pth", "size_mb": 276.03}, {"name": "checkpoint_best_ema.pth", "size_mb": 138.08}, {"name": "checkpoint_0.ckpt", "size_mb": 552.03}, {"name": "metrics.csv", "size_mb": 0.0}, {"name": "checkpoint_best_total.pth", "size_mb": 138.06}, {"name": "last_ema.pth", "size_mb": 138.07}, {"name": "training_config.json", "size_mb": 0.0}], "resume_target_after_this_run": "runs/rfdetr_medium_1024_smoke_valcheck/checkpoint_0.ckpt"}

@@ -1,0 +1,21 @@
+Traceback (most recent call last):
+  File "/root/project/scripts/train_detector.py", line 207, in <module>
+    main()
+  File "/root/project/scripts/train_detector.py", line 167, in main
+    logger_cb = install_iteration_logger(args.log, args.log_every, args.smoke_max_steps)
+                ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/root/project/scripts/train_detector.py", line 70, in install_iteration_logger
+    import rfdetr.training as rfdetr_training
+  File "/opt/miniforge3/envs/rfdetr/lib/python3.12/site-packages/rfdetr/training/__init__.py", line 18, in <module>
+    from rfdetr.training.callbacks import (
+  File "/opt/miniforge3/envs/rfdetr/lib/python3.12/site-packages/rfdetr/training/callbacks/__init__.py", line 9, in <module>
+    from rfdetr.training.callbacks.coco_eval import COCOEvalCallback
+  File "/opt/miniforge3/envs/rfdetr/lib/python3.12/site-packages/rfdetr/training/callbacks/coco_eval.py", line 26, in <module>
+    from rfdetr.evaluation.f1_sweep import sweep_confidence_thresholds
+  File "/opt/miniforge3/envs/rfdetr/lib/python3.12/site-packages/rfdetr/evaluation/__init__.py", line 8, in <module>
+    from rfdetr.evaluation.keypoint_oks import (
+  File "/opt/miniforge3/envs/rfdetr/lib/python3.12/site-packages/rfdetr/evaluation/keypoint_oks.py", line 16, in <module>
+    from rfdetr.evaluation.coco_eval import CocoEvaluator
+  File "/opt/miniforge3/envs/rfdetr/lib/python3.12/site-packages/rfdetr/evaluation/coco_eval.py", line 31, in <module>
+    import faster_coco_eval.core.mask as mask_util
+ModuleNotFoundError: No module named 'faster_coco_eval'
