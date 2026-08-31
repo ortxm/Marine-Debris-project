@@ -39,7 +39,20 @@ convenience checkpoint is skipped (rfdetr.training.trainer, "avoid
 duplicate ModelCheckpoint state_key") -- only the per-epoch archive
 `checkpoint_{epoch}.ckpt` (save_top_k=-1, i.e. ALL epochs kept) is
 written. Resuming therefore auto-detects the latest such file by mtime
-under --output-dir; pass --resume-from to override.
+under --output-dir; pass --resume-from to override. This archive
+ModelCheckpoint has no `monitor` set (see pytorch_lightning's
+ModelCheckpoint._save_topk_checkpoint: monitor=None takes the
+unconditional _save_none_monitor_checkpoint path) and, per
+_should_save_on_train_epoch_end, saves at on_train_epoch_end rather
+than on_validation_end whenever check_val_every_n_epoch==1 and
+val_check_interval==1.0 (both our defaults) -- i.e. per-epoch archiving
+is NOT gated behind validation completing, by this reading of the
+installed pytorch_lightning 2.6.5 source.
+
+--batch-size is hard-capped at MAX_BATCH_SIZE (see comment at top) --
+this card has a known transient allocator OOM below its theoretical
+limit. Never lower resolution to fix an OOM; raise --grad-accum-steps
+instead to preserve the effective batch.
 """
 import argparse
 import json
@@ -54,8 +67,10 @@ RESOLUTION = 1024
 CHECKPOINT_INTERVAL = 1
 DEFAULT_BATCH_SIZE = 4
 DEFAULT_GRAD_ACCUM = 4
-FALLBACK_BATCH_SIZE = 2
-FALLBACK_GRAD_ACCUM = 8
+# This card recorded a transient allocator OOM at a ~17GB footprint in an earlier session (it
+# trips below its theoretical 24GB limit). batch_size=8 is the tested ceiling; anything above
+# that is refused rather than risking an OOM hours into an unattended run.
+MAX_BATCH_SIZE = 8
 
 
 def find_latest_checkpoint(output_dir):
@@ -63,9 +78,15 @@ def find_latest_checkpoint(output_dir):
     return str(ckpts[-1]) if ckpts else None
 
 
-def install_iteration_logger(log_path, log_every, smoke_max_steps):
+def install_iteration_logger(log_path, log_every, smoke_max_steps, smoke_limit_val_batches):
     """Monkeypatches rfdetr.training.build_trainer (see module docstring). Returns the
-    IterationLogger instance so the caller can read final stats after trainer.fit()."""
+    IterationLogger instance so the caller can read final stats after trainer.fit().
+
+    smoke_limit_val_batches: only consulted when smoke_max_steps is not None. None (default)
+    keeps validation fully skipped (limit_val_batches=0, the original smoke-test behavior from
+    the batch-4/30-iter run). An int lets a smoke run also exercise a LIMITED real validation
+    pass -- e.g. to check that checkpointing/COCOEvalCallback actually fire -- without waiting
+    for the full 2,342-image val split."""
     import pytorch_lightning as pl
     import rfdetr.training as rfdetr_training
 
@@ -123,7 +144,10 @@ def install_iteration_logger(log_path, log_every, smoke_max_steps):
             # counts too) -- PTL's max_steps counts post-accumulation optimizer steps instead,
             # which with grad_accum_steps=4 would run 4x more iterations than requested here.
             kwargs.setdefault("limit_train_batches", smoke_max_steps)
-            kwargs.setdefault("limit_val_batches", 0)  # smoke test times training only, skip COCO eval
+            kwargs.setdefault(
+                "limit_val_batches",
+                0 if smoke_limit_val_batches is None else smoke_limit_val_batches,
+            )
         trainer = real_build_trainer(*args, **kwargs)
         trainer.callbacks.append(logger_cb)
         return trainer
@@ -138,33 +162,45 @@ def main():
     ap.add_argument("--output-dir", type=str, default=str(DEFAULT_OUTPUT_DIR))
     ap.add_argument("--resume-from", type=str, default=None, help="override auto-detected latest checkpoint")
     ap.add_argument("--no-resume", action="store_true", help="ignore any existing checkpoint, start fresh")
-    ap.add_argument("--fallback-small-batch", action="store_true",
-                     help=f"batch_size={FALLBACK_BATCH_SIZE}, grad_accum_steps={FALLBACK_GRAD_ACCUM} "
-                          f"(preserves effective batch {FALLBACK_BATCH_SIZE * FALLBACK_GRAD_ACCUM}) "
-                          f"-- use only if batch_size={DEFAULT_BATCH_SIZE} OOMs at resolution={RESOLUTION}. "
-                          "Never lowers resolution.")
+    ap.add_argument("--batch-size", type=int, default=DEFAULT_BATCH_SIZE,
+                     help=f"per-step micro-batch size, capped at {MAX_BATCH_SIZE} (see MAX_BATCH_SIZE comment). "
+                          "If this OOMs, retry with a smaller batch-size and a proportionally larger "
+                          "--grad-accum-steps to preserve the same effective batch. Never lower --resolution "
+                          "(hardcoded to 1024) to fix an OOM -- small-object recall is the point.")
+    ap.add_argument("--grad-accum-steps", type=int, default=DEFAULT_GRAD_ACCUM)
     ap.add_argument("--log-every", type=int, default=50)
     ap.add_argument("--log", type=str, required=True)
     ap.add_argument("--smoke-max-steps", type=int, default=None,
                      help="cap the run at N micro-batch iterations (limit_train_batches, not "
-                          "post-accumulation optimizer steps) and skip validation -- smoke-test mode")
+                          "post-accumulation optimizer steps) -- smoke-test mode. Validation is fully "
+                          "skipped unless --smoke-limit-val-batches is also given.")
+    ap.add_argument("--smoke-limit-val-batches", type=int, default=None,
+                     help="only used with --smoke-max-steps: run a LIMITED real validation pass (N "
+                          "batches) instead of skipping validation entirely -- exercises "
+                          "COCOEvalCallback/checkpointing without waiting for the full val split.")
     args = ap.parse_args()
+
+    if args.batch_size > MAX_BATCH_SIZE:
+        raise ValueError(
+            f"--batch-size={args.batch_size} exceeds MAX_BATCH_SIZE={MAX_BATCH_SIZE}. This card recorded a "
+            "transient allocator OOM at a ~17GB footprint in an earlier session; batch_size=8 is tonight's "
+            "tested ceiling. Raise --grad-accum-steps instead to grow the effective batch."
+        )
 
     from rfdetr import RFDETRMedium
 
     output_dir = Path(args.output_dir)
     output_dir.mkdir(parents=True, exist_ok=True)
 
-    if args.fallback_small_batch:
-        batch_size, grad_accum_steps = FALLBACK_BATCH_SIZE, FALLBACK_GRAD_ACCUM
-    else:
-        batch_size, grad_accum_steps = DEFAULT_BATCH_SIZE, DEFAULT_GRAD_ACCUM
+    batch_size, grad_accum_steps = args.batch_size, args.grad_accum_steps
 
     resume_path = None
     if not args.no_resume:
         resume_path = args.resume_from or find_latest_checkpoint(output_dir)
 
-    logger_cb = install_iteration_logger(args.log, args.log_every, args.smoke_max_steps)
+    logger_cb = install_iteration_logger(
+        args.log, args.log_every, args.smoke_max_steps, args.smoke_limit_val_batches
+    )
 
     import torch
     if torch.cuda.is_available():
@@ -177,7 +213,8 @@ def main():
         f.write(json.dumps(dict(
             event="launch", epochs=args.epochs, batch_size=batch_size, grad_accum_steps=grad_accum_steps,
             resolution=RESOLUTION, checkpoint_interval=CHECKPOINT_INTERVAL, resume=resume_path,
-            smoke_max_steps=args.smoke_max_steps, output_dir=str(output_dir),
+            smoke_max_steps=args.smoke_max_steps, smoke_limit_val_batches=args.smoke_limit_val_batches,
+            output_dir=str(output_dir),
         )) + "\n")
 
     model.train(
@@ -198,6 +235,15 @@ def main():
         summary["peak_vram_reserved_gb"] = torch.cuda.max_memory_reserved() / 1e9
     summary["total_iters_this_run"] = logger_cb.iter_count
     summary["avg_iters_per_s_this_run"] = logger_cb.iter_count / elapsed if elapsed > 0 else float("nan")
+
+    # What actually landed on disk, and which file a resumed run would pick up -- answers "did
+    # per-epoch checkpointing actually fire" directly from the filesystem rather than inference.
+    output_files = sorted(output_dir.iterdir(), key=lambda p: p.stat().st_mtime) if output_dir.exists() else []
+    summary["output_dir_files"] = [
+        dict(name=p.name, size_mb=round(p.stat().st_size / 1e6, 2)) for p in output_files if p.is_file()
+    ]
+    summary["resume_target_after_this_run"] = find_latest_checkpoint(output_dir)
+
     with open(args.log, "a") as f:
         f.write(json.dumps(summary) + "\n")
     print(json.dumps(summary, indent=2))
