@@ -1,0 +1,857 @@
+{
+  "split_assignment.sha256": {
+    "value": "f9c1789e3a507ab03d595f313c2bfdbd3e1f99e606f180cebb9831a5055f0452",
+    "source_file": "configs/split_assignment.csv",
+    "computation": "hashlib.sha256() over raw file bytes, read in 1MB chunks"
+  },
+  "split_assignment.row_count": {
+    "value": 15127,
+    "source_file": "configs/split_assignment.csv",
+    "computation": "len(pd.read_csv(split_assignment.csv))"
+  },
+  "split_assignment.group_intersection_train_val": {
+    "value": 0,
+    "source_file": "configs/split_assignment.csv",
+    "computation": "set(group_key where split=='train') & set(group_key where split=='val'); size of intersection"
+  },
+  "split_assignment.per_class_instance_counts": {
+    "value": {
+      "aluminum_packaging": {
+        "train": 10,
+        "val": 3,
+        "total": 13
+      },
+      "anthropogenic_fragment": {
+        "train": 5191,
+        "val": 916,
+        "total": 6107
+      },
+      "cigarette_butt": {
+        "train": 520,
+        "val": 92,
+        "total": 612
+      },
+      "cigarette_pack": {
+        "train": 118,
+        "val": 21,
+        "total": 139
+      },
+      "cup": {
+        "train": 318,
+        "val": 56,
+        "total": 374
+      },
+      "disposable_food_container": {
+        "train": 612,
+        "val": 108,
+        "total": 720
+      },
+      "disposable_tableware": {
+        "train": 264,
+        "val": 46,
+        "total": 310
+      },
+      "drink_carton": {
+        "train": 396,
+        "val": 70,
+        "total": 466
+      },
+      "fish_trap_and_bait": {
+        "train": 129,
+        "val": 23,
+        "total": 152
+      },
+      "fishing_buoy_float": {
+        "train": 1458,
+        "val": 257,
+        "total": 1715
+      },
+      "fishing_gear": {
+        "train": 144,
+        "val": 25,
+        "total": 169
+      },
+      "fishing_net_rope": {
+        "train": 1533,
+        "val": 271,
+        "total": 1804
+      },
+      "foam_buoy_float": {
+        "train": 1848,
+        "val": 326,
+        "total": 2174
+      },
+      "foam_container": {
+        "train": 265,
+        "val": 47,
+        "total": 312
+      },
+      "food_wrapper": {
+        "train": 678,
+        "val": 120,
+        "total": 798
+      },
+      "glass_bottle": {
+        "train": 901,
+        "val": 159,
+        "total": 1060
+      },
+      "lighter": {
+        "train": 382,
+        "val": 67,
+        "total": 449
+      },
+      "metal_can": {
+        "train": 366,
+        "val": 65,
+        "total": 431
+      },
+      "net_like_item": {
+        "train": 258,
+        "val": 46,
+        "total": 304
+      },
+      "non_food_plastic_bottle": {
+        "train": 763,
+        "val": 135,
+        "total": 898
+      },
+      "non_food_plastic_container": {
+        "train": 53,
+        "val": 9,
+        "total": 62
+      },
+      "non_pet_food_beverage_container": {
+        "train": 350,
+        "val": 62,
+        "total": 412
+      },
+      "non_pet_food_container": {
+        "train": 122,
+        "val": 22,
+        "total": 144
+      },
+      "other": {
+        "train": 1352,
+        "val": 238,
+        "total": 1590
+      },
+      "plastic_bag": {
+        "train": 774,
+        "val": 137,
+        "total": 911
+      },
+      "plastic_bottle": {
+        "train": 4795,
+        "val": 846,
+        "total": 5641
+      },
+      "plastic_bottle_cap": {
+        "train": 1157,
+        "val": 204,
+        "total": 1361
+      },
+      "plastic_lid": {
+        "train": 176,
+        "val": 31,
+        "total": 207
+      },
+      "soft_float": {
+        "train": 985,
+        "val": 174,
+        "total": 1159
+      },
+      "straw": {
+        "train": 578,
+        "val": 102,
+        "total": 680
+      },
+      "syringe_needle": {
+        "train": 95,
+        "val": 17,
+        "total": 112
+      },
+      "takeaway_beverage_cup": {
+        "train": 330,
+        "val": 58,
+        "total": 388
+      },
+      "textile": {
+        "train": 286,
+        "val": 51,
+        "total": 337
+      },
+      "toothbrush": {
+        "train": 151,
+        "val": 27,
+        "total": 178
+      }
+    },
+    "source_file": "configs/split_assignment.csv + data/raw/train_dataset/train_dataset/train_label.json",
+    "computation": "Loaded train_label.json annotations, mapped each annotation's image_id to split via split_assignment.csv (source_image_id->split), mapped category_id->name via categories, then groupby(cat_name, split).size(), pivoted to train/val/total columns. All 32189 annotation image_ids matched a split_assignment row (0 unmapped) and all 34 categories were present."
+  },
+  "split_assignment.val_fraction_by_image": {
+    "value": 0.15482250280954585,
+    "source_file": "configs/split_assignment.csv",
+    "computation": "(df['split']=='val').mean() over the 15127 rows of split_assignment.csv"
+  },
+  "split_assignment.val_fraction_by_instance": {
+    "value": 0.15008232626052379,
+    "source_file": "configs/split_assignment.csv + data/raw/.../train_label.json",
+    "computation": "count(annotations with split=='val') / count(all 32189 annotations), split assigned via image_id join"
+  },
+  "split_assignment.min_val_instances_over_34_classes": {
+    "value": {
+      "min": 3,
+      "class": "aluminum_packaging"
+    },
+    "source_file": "configs/split_assignment.csv + data/raw/.../train_label.json",
+    "computation": "min over the 34 per-class val instance counts computed above (pivot['val'].min()); all 34 classes from categories list are represented in the annotations"
+  },
+  "split_assignment.max_group_size": {
+    "value": 54,
+    "source_file": "configs/split_assignment.csv",
+    "computation": "df['group_size'].max()"
+  },
+  "split_assignment.non_singleton_group_count": {
+    "value": 489,
+    "source_file": "configs/split_assignment.csv",
+    "computation": "df.groupby('group_key').size(); count of groups with row-count > 1. Verified group_size column agrees with actual row count for every group (mismatches=0)."
+  },
+  "crop_manifest.total_rows": {
+    "value": 569797,
+    "source_file": "configs/crop_manifest.parquet",
+    "computation": "len(pd.read_parquet(crop_manifest.parquet))"
+  },
+  "crop_manifest.rows_per_split_kind": {
+    "value": {
+      "train|background": 86784,
+      "train|foreground": 477168,
+      "val|background": 1014,
+      "val|foreground": 4831
+    },
+    "source_file": "configs/crop_manifest.parquet",
+    "computation": "df.groupby(['split','kind'], observed=True).size()"
+  },
+  "crop_manifest.per_class_crop_and_view_counts": {
+    "value": {
+      "aluminum_packaging": {
+        "crops": 13,
+        "views": 643
+      },
+      "anthropogenic_fragment": {
+        "crops": 6107,
+        "views": 83972
+      },
+      "cigarette_butt": {
+        "crops": 612,
+        "views": 8412
+      },
+      "cigarette_pack": {
+        "crops": 139,
+        "views": 7573
+      },
+      "cup": {
+        "crops": 374,
+        "views": 5144
+      },
+      "disposable_food_container": {
+        "crops": 720,
+        "views": 9900
+      },
+      "disposable_tableware": {
+        "crops": 310,
+        "views": 4270
+      },
+      "drink_carton": {
+        "crops": 466,
+        "views": 6406
+      },
+      "fish_trap_and_bait": {
+        "crops": 152,
+        "views": 8279
+      },
+      "fishing_buoy_float": {
+        "crops": 1715,
+        "views": 23585
+      },
+      "fishing_gear": {
+        "crops": 169,
+        "views": 9241
+      },
+      "fishing_net_rope": {
+        "crops": 1804,
+        "views": 24799
+      },
+      "foam_buoy_float": {
+        "crops": 2174,
+        "views": 29894
+      },
+      "foam_container": {
+        "crops": 312,
+        "views": 4287
+      },
+      "food_wrapper": {
+        "crops": 798,
+        "views": 10968
+      },
+      "glass_bottle": {
+        "crops": 1060,
+        "views": 14575
+      },
+      "lighter": {
+        "crops": 449,
+        "views": 6179
+      },
+      "metal_can": {
+        "crops": 431,
+        "views": 5921
+      },
+      "net_like_item": {
+        "crops": 304,
+        "views": 4174
+      },
+      "non_food_plastic_bottle": {
+        "crops": 898,
+        "views": 12343
+      },
+      "non_food_plastic_container": {
+        "crops": 62,
+        "views": 3401
+      },
+      "non_pet_food_beverage_container": {
+        "crops": 412,
+        "views": 5662
+      },
+      "non_pet_food_container": {
+        "crops": 144,
+        "views": 7830
+      },
+      "other": {
+        "crops": 1590,
+        "views": 21870
+      },
+      "plastic_bag": {
+        "crops": 911,
+        "views": 12521
+      },
+      "plastic_bottle": {
+        "crops": 5641,
+        "views": 77566
+      },
+      "plastic_bottle_cap": {
+        "crops": 1361,
+        "views": 18716
+      },
+      "plastic_lid": {
+        "crops": 207,
+        "views": 2847
+      },
+      "soft_float": {
+        "crops": 1158,
+        "views": 15918
+      },
+      "straw": {
+        "crops": 680,
+        "views": 9350
+      },
+      "syringe_needle": {
+        "crops": 112,
+        "views": 6097
+      },
+      "takeaway_beverage_cup": {
+        "crops": 388,
+        "views": 5338
+      },
+      "textile": {
+        "crops": 337,
+        "views": 4627
+      },
+      "toothbrush": {
+        "crops": 178,
+        "views": 9691
+      }
+    },
+    "source_file": "configs/crop_manifest.parquet",
+    "computation": "df.groupby('category_name').size() for view (row) counts; df.groupby('category_name')['crop_id'].nunique() for crop counts. Excludes background rows (category_name is NA for kind=='background')."
+  },
+  "crop_manifest.classes_with_K64": {
+    "value": {
+      "classes": [
+        "aluminum_packaging",
+        "cigarette_pack",
+        "fish_trap_and_bait",
+        "fishing_gear",
+        "non_food_plastic_container",
+        "non_pet_food_container",
+        "syringe_needle",
+        "toothbrush"
+      ],
+      "train_instance_count_per_class": {
+        "aluminum_packaging": 10,
+        "cigarette_pack": 118,
+        "fish_trap_and_bait": 129,
+        "fishing_gear": 144,
+        "non_food_plastic_container": 53,
+        "non_pet_food_container": 122,
+        "syringe_needle": 95,
+        "toothbrush": 151
+      }
+    },
+    "source_file": "configs/crop_manifest.parquet",
+    "computation": "Filtered to kind=='foreground' & split=='train' & k_total==64, took unique category_name values; for each such class, counted nunique(crop_id) restricted to those rows. Verified: for every crop_id, k_total is constant across all its view rows (0 crops with >1 distinct k_total value)."
+  },
+  "crop_manifest.view_idx0_vs_total_crop_count": {
+    "value": {
+      "view_idx_eq_0_rows": 38626,
+      "unique_crop_id_count": 38626,
+      "equal": true
+    },
+    "source_file": "configs/crop_manifest.parquet",
+    "computation": "(df['view_idx']==0).sum() compared to df['crop_id'].nunique(); also verified (df['view_idx']==0) is elementwise identical to df['is_center_view'] for all 569797 rows."
+  },
+  "features.array_stats": {
+    "value": {
+      "eva02_meanpool": {
+        "shape": [
+          569797,
+          1024
+        ],
+        "dtype": "float16",
+        "file_size_bytes": 1166944384,
+        "nbytes_array": 1166944256,
+        "nan_count": 0,
+        "inf_count": 0,
+        "zero_norm_row_count": 0,
+        "row_norm_mean": 106.41731969855175,
+        "row_norm_std": 15.485196883088811
+      },
+      "eva02_pooled": {
+        "shape": [
+          569797,
+          1024
+        ],
+        "dtype": "float16",
+        "file_size_bytes": 1166944384,
+        "nbytes_array": 1166944256,
+        "nan_count": 0,
+        "inf_count": 0,
+        "zero_norm_row_count": 0,
+        "row_norm_mean": 1013.7116489475441,
+        "row_norm_std": 23.439228117103706
+      },
+      "siglip2_meanpool": {
+        "shape": [
+          569797,
+          1152
+        ],
+        "dtype": "float16",
+        "file_size_bytes": 1312812416,
+        "nbytes_array": 1312812288,
+        "nan_count": 0,
+        "inf_count": 0,
+        "zero_norm_row_count": 0,
+        "row_norm_mean": 23.544287102250355,
+        "row_norm_std": 0.9766368878644975
+      },
+      "siglip2_pooled": {
+        "shape": [
+          569797,
+          1152
+        ],
+        "dtype": "float16",
+        "file_size_bytes": 1312812416,
+        "nbytes_array": 1312812288,
+        "nan_count": 0,
+        "inf_count": 0,
+        "zero_norm_row_count": 0,
+        "row_norm_mean": 16.806142314178224,
+        "row_norm_std": 1.0464973820724268
+      }
+    },
+    "source_file": "data/processed/features/features_{eva02,siglip2}_{meanpool,pooled}.npy",
+    "computation": "np.load(mmap_mode='r') per file; shape/dtype from array; file_size_bytes=os.path.getsize, nbytes_array=arr.nbytes (file_size - nbytes = 128-byte .npy header); iterated in 20000-row chunks cast to float32, accumulating NaN count (np.isnan), Inf count (np.isinf), per-row L2 norms (np.linalg.norm(axis=1)), zero-norm row count (norm==0), and mean/std of row norms."
+  },
+  "features_index.row_count": {
+    "value": 569797,
+    "source_file": "data/processed/features/features_index.parquet",
+    "computation": "len(pd.read_parquet(features_index.parquet))"
+  },
+  "features_index.view_id_bijective_with_manifest": {
+    "value": true,
+    "source_file": "data/processed/features/features_index.parquet + configs/crop_manifest.parquet",
+    "computation": "Checked idx['view_id'].is_unique, man['view_id'].is_unique, and set(idx.view_id)==set(man.view_id). idx rows=569797, manifest rows=569797, both unique, sets equal -> bijective."
+  },
+  "features_index.row_order": {
+    "value": {
+      "matches_raw_manifest_order": false,
+      "matches_manifest_sorted_by_kind_crop_id_view_idx": false,
+      "matches_grouped_by_image_then_kind_bg_first_then_crop_first_appearance_then_view_idx": true
+    },
+    "source_file": "data/processed/features/features_index.parquet + configs/crop_manifest.parquet",
+    "computation": "Compared idx['view_id'] array elementwise (np array ==, then .all()) against several candidate orderings built from the manifest: (1) raw manifest row order -- no match; (2) manifest globally sorted by (kind, crop_id, view_idx) -- no match; (3) manifest grouped by image_id in order of first appearance, with background rows before foreground rows within each image group, crops ordered by first appearance within the image, and view_idx ascending within each crop -- exact elementwise match over all 569797 rows. Conclusion: features_index.parquet row order = manifest grouped by (image_id first-appearance order, kind: background-before-foreground, crop_id first-appearance order within image, view_idx ascending). This is NOT the raw manifest file order and NOT a simple global sort by (kind, crop_id, view_idx)."
+  },
+  "feature_preprocessing.keys_and_shapes": {
+    "value": {
+      "eva02_pooled_mean": {
+        "shape": [
+          1024
+        ],
+        "dtype": "float32"
+      },
+      "eva02_pooled_std": {
+        "shape": [
+          1024
+        ],
+        "dtype": "float32"
+      },
+      "eva02_pooled_pca896_components": {
+        "shape": [
+          1024,
+          896
+        ],
+        "dtype": "float32"
+      },
+      "eva02_meanpool_mean": {
+        "shape": [
+          1024
+        ],
+        "dtype": "float32"
+      },
+      "eva02_meanpool_std": {
+        "shape": [
+          1024
+        ],
+        "dtype": "float32"
+      },
+      "eva02_meanpool_pca896_components": {
+        "shape": [
+          1024,
+          896
+        ],
+        "dtype": "float32"
+      },
+      "siglip2_pooled_mean": {
+        "shape": [
+          1152
+        ],
+        "dtype": "float32"
+      },
+      "siglip2_pooled_std": {
+        "shape": [
+          1152
+        ],
+        "dtype": "float32"
+      },
+      "siglip2_pooled_pca896_components": {
+        "shape": [
+          1152,
+          896
+        ],
+        "dtype": "float32"
+      },
+      "siglip2_pooled_pca1024_components": {
+        "shape": [
+          1152,
+          1024
+        ],
+        "dtype": "float32"
+      },
+      "siglip2_meanpool_mean": {
+        "shape": [
+          1152
+        ],
+        "dtype": "float32"
+      },
+      "siglip2_meanpool_std": {
+        "shape": [
+          1152
+        ],
+        "dtype": "float32"
+      },
+      "siglip2_meanpool_pca896_components": {
+        "shape": [
+          1152,
+          896
+        ],
+        "dtype": "float32"
+      },
+      "siglip2_meanpool_pca1024_components": {
+        "shape": [
+          1152,
+          1024
+        ],
+        "dtype": "float32"
+      }
+    },
+    "source_file": "configs/feature_preprocessing.npz",
+    "computation": "np.load(feature_preprocessing.npz, allow_pickle=True); listed d.keys(), each array's .shape/.dtype"
+  },
+  "feature_preprocessing.pca_rank_per_representation": {
+    "value": {
+      "eva02_pooled_pca896_components": 896,
+      "eva02_meanpool_pca896_components": 896,
+      "siglip2_pooled_pca896_components": 896,
+      "siglip2_pooled_pca1024_components": 1024,
+      "siglip2_meanpool_pca896_components": 896,
+      "siglip2_meanpool_pca1024_components": 1024
+    },
+    "source_file": "configs/feature_preprocessing.npz",
+    "computation": "For each '*_components' array (stored shape (input_dim, rank)), rank = array.shape[1]"
+  },
+  "val_jitter_manifest.row_count": {
+    "value": 40915,
+    "source_file": "configs/val_jitter_manifest.parquet",
+    "computation": "len(pd.read_parquet(val_jitter_manifest.parquet))"
+  },
+  "val_jitter_manifest.views_per_crop": {
+    "value": {
+      "unique_values": [
+        7
+      ],
+      "distribution": {
+        "7": 5845
+      }
+    },
+    "source_file": "configs/val_jitter_manifest.parquet",
+    "computation": "df.groupby('crop_id').size(); every one of the 5845 unique crop_id groups has exactly 7 rows (k_total column is also constant at 7 for all rows)."
+  },
+  "val_jitter_manifest.per_band_achieved_iou": {
+    "value": {
+      "0": {
+        "min": 1.0,
+        "max": 1.0,
+        "count": 4831
+      },
+      "1": {
+        "min": 0.9500036239624023,
+        "max": 0.9973168969154358,
+        "count": 4831
+      },
+      "2": {
+        "min": 0.8500217795372009,
+        "max": 0.949917733669281,
+        "count": 4831
+      },
+      "3": {
+        "min": 0.7500163316726685,
+        "max": 0.849987804889679,
+        "count": 4831
+      },
+      "4": {
+        "min": 0.6500167846679688,
+        "max": 0.7499340176582336,
+        "count": 4831
+      },
+      "5": {
+        "min": 0.5500073432922363,
+        "max": 0.6499029994010925,
+        "count": 4831
+      },
+      "6": {
+        "min": 0.45001518726348877,
+        "max": 0.5499840974807739,
+        "count": 4831
+      }
+    },
+    "source_file": "configs/val_jitter_manifest.parquet",
+    "computation": "Restricted to kind=='foreground' rows (achieved_iou is NaN for all background rows, since there is no GT bbox); grouped by band_idx, computed min/max/count of achieved_iou per band."
+  },
+  "val_jitter_manifest.contaminated_row_count": {
+    "value": {
+      "total": 0,
+      "by_kind": {
+        "background": 0,
+        "foreground": 0
+      }
+    },
+    "source_file": "configs/val_jitter_manifest.parquet",
+    "computation": "df['contaminated'].sum() (boolean column); also broken out by kind"
+  },
+  "gate_a_probes.checkpoints": {
+    "value": {
+      "eva02_meanpool__P4__lr0.0003.pt": {
+        "cfg_name": "eva02_meanpool__P4",
+        "rep": "eva02_meanpool",
+        "preproc": "P4",
+        "wd": 0.01,
+        "lr": 0.0003,
+        "epochs": 200,
+        "seed": 20260827,
+        "f1_ge20": 0.7797223570087636,
+        "final_loss": 0.45152175426483154,
+        "state_dict_shapes": {
+          "weight": [
+            35,
+            896
+          ],
+          "bias": [
+            35
+          ]
+        }
+      },
+      "eva02_meanpool__P4__lr0.001.pt": {
+        "cfg_name": "eva02_meanpool__P4",
+        "rep": "eva02_meanpool",
+        "preproc": "P4",
+        "wd": 0.01,
+        "lr": 0.001,
+        "epochs": 200,
+        "seed": 20260827,
+        "f1_ge20": 0.7740415808788695,
+        "final_loss": 0.2962779402732849,
+        "state_dict_shapes": {
+          "weight": [
+            35,
+            896
+          ],
+          "bias": [
+            35
+          ]
+        }
+      },
+      "eva02_meanpool__P4__lr0.003.pt": {
+        "cfg_name": "eva02_meanpool__P4",
+        "rep": "eva02_meanpool",
+        "preproc": "P4",
+        "wd": 0.01,
+        "lr": 0.003,
+        "epochs": 200,
+        "seed": 20260827,
+        "f1_ge20": 0.7596099666949809,
+        "final_loss": 0.24284890294075012,
+        "state_dict_shapes": {
+          "weight": [
+            35,
+            896
+          ],
+          "bias": [
+            35
+          ]
+        }
+      },
+      "siglip2_meanpool__P3__lr0.001.pt": {
+        "cfg_name": "siglip2_meanpool__P3",
+        "rep": "siglip2_meanpool",
+        "preproc": "P3",
+        "wd": 1e-05,
+        "lr": 0.001,
+        "epochs": 200,
+        "seed": 20260827,
+        "f1_ge20": 0.8241786054183274,
+        "final_loss": 0.24674560129642487,
+        "state_dict_shapes": {
+          "weight": [
+            35,
+            1024
+          ],
+          "bias": [
+            35
+          ]
+        }
+      },
+      "siglip2_meanpool__P3__lr0.001__ep1600.pt": {
+        "cfg_name": "siglip2_meanpool__P3",
+        "rep": "siglip2_meanpool",
+        "preproc": "P3",
+        "wd": 1e-05,
+        "lr": 0.001,
+        "epochs": 1600,
+        "seed": 20260827,
+        "f1_ge20": 0.7949141346619275,
+        "final_loss": 0.14700713753700256,
+        "state_dict_shapes": {
+          "weight": [
+            35,
+            1024
+          ],
+          "bias": [
+            35
+          ]
+        }
+      },
+      "siglip2_meanpool__P3__lr0.001__ep400.pt": {
+        "cfg_name": "siglip2_meanpool__P3",
+        "rep": "siglip2_meanpool",
+        "preproc": "P3",
+        "wd": 1e-05,
+        "lr": 0.001,
+        "epochs": 400,
+        "seed": 20260827,
+        "f1_ge20": 0.8145349857307463,
+        "final_loss": 0.1954696923494339,
+        "state_dict_shapes": {
+          "weight": [
+            35,
+            1024
+          ],
+          "bias": [
+            35
+          ]
+        }
+      },
+      "siglip2_meanpool__P3__lr0.001__ep800.pt": {
+        "cfg_name": "siglip2_meanpool__P3",
+        "rep": "siglip2_meanpool",
+        "preproc": "P3",
+        "wd": 1e-05,
+        "lr": 0.001,
+        "epochs": 800,
+        "seed": 20260827,
+        "f1_ge20": 0.8065073684265633,
+        "final_loss": 0.1647246927022934,
+        "state_dict_shapes": {
+          "weight": [
+            35,
+            1024
+          ],
+          "bias": [
+            35
+          ]
+        }
+      },
+      "siglip2_pooled__P2__lr0.0003.pt": {
+        "cfg_name": "siglip2_pooled__P2",
+        "rep": "siglip2_pooled",
+        "preproc": "P2",
+        "wd": 1e-05,
+        "lr": 0.0003,
+        "epochs": 200,
+        "seed": 20260827,
+        "f1_ge20": 0.8162517793380806,
+        "final_loss": 0.39195868372917175,
+        "state_dict_shapes": {
+          "weight": [
+            35,
+            1152
+          ],
+          "bias": [
+            35
+          ]
+        }
+      },
+      "siglip2_pooled__P2__lr0.0003__ep400.pt": {
+        "cfg_name": "siglip2_pooled__P2",
+        "rep": "siglip2_pooled",
+        "preproc": "P2",
+        "wd": 1e-05,
+        "lr": 0.0003,
+        "epochs": 400,
+        "seed": 20260827,
+        "f1_ge20": 0.8132792123717243,
+        "final_loss": 0.338096559047699,
+        "state_dict_shapes": {
+          "weight": [
+            35,
+            1152
+          ],
+          "bias": [
+            35
+          ]
+        }
+      }
+    },
+    "source_file": "data/processed/gate_a_probes",
+    "computation": "glob('*.pt') in gate_a_probes/, loaded each with torch.load(map_location='cpu', weights_only=False); recorded all non-state_dict keys (cfg_name, rep, preproc, wd, lr, epochs, seed, f1_ge20, final_loss) and state_dict tensor shapes for each of the 9 checkpoint files found."
+  }
+}
