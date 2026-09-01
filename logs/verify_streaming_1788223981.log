@@ -1,0 +1,29 @@
+[00:53:14] pinning TF32 to the canonical forced-ON state BEFORE either path runs or loads the model
+[00:53:14] TF32 before: {'matmul.allow_tf32': False, 'cudnn.allow_tf32': True, 'matmul.fp32_precision': 'none', 'cudnn.fp32_precision': 'none'}
+[00:53:14] TF32 after:  {'matmul.allow_tf32': True, 'cudnn.allow_tf32': True, 'matmul.fp32_precision': 'tf32', 'cudnn.fp32_precision': 'tf32'}
+[00:53:14] TF32 state pinned: {'matmul_allow_tf32': True, 'cudnn_allow_tf32': True, 'matmul_fp32_precision': 'tf32', 'cudnn_fp32_precision': 'tf32'}
+[00:53:14] loading crop manifest + train_label.json, sampling 500 val foreground view-0 boxes
+[00:53:14] probe: rep=siglip2_pooled preproc=P2 cfg=siglip2_pooled__P2
+[00:53:14] TF32 before OLD path: {'matmul_allow_tf32': True, 'cudnn_allow_tf32': True, 'matmul_fp32_precision': 'tf32', 'cudnn_fp32_precision': 'tf32'}
+[00:53:14] OLD path (crop_many, full upfront materialization, UNCHANGED code): 500 boxes
+[00:53:34] TF32 before: {'matmul.allow_tf32': True, 'cudnn.allow_tf32': True, 'matmul.fp32_precision': 'tf32', 'cudnn.fp32_precision': 'tf32'}
+[00:53:34] TF32 after:  {'matmul.allow_tf32': True, 'cudnn.allow_tf32': True, 'matmul.fp32_precision': 'tf32', 'cudnn.fp32_precision': 'tf32'}
+Warning: You are sending unauthenticated requests to the HF Hub. Please set a HF_TOKEN to enable higher rate limits and faster downloads.
+[00:53:43] OLD path done in 28.7s
+[00:53:43] TF32 after OLD path: {'matmul_allow_tf32': True, 'cudnn_allow_tf32': True, 'matmul_fp32_precision': 'tf32', 'cudnn_fp32_precision': 'tf32'}
+[00:53:43] TF32 before NEW path: {'matmul_allow_tf32': True, 'cudnn_allow_tf32': True, 'matmul_fp32_precision': 'tf32', 'cudnn_fp32_precision': 'tf32'}
+[00:53:43] NEW path (run_inference_many, streaming): 500 boxes
+[00:54:09] NEW path done in 26.1s -- {'batch_size': 32, 'crop_wall_s': 19.731897115707397, 'extract_wall_s': 6.31624960899353, 'probe_wall_s': 0.0478367805480957, 'total_wall_s': 26.1218204498291, 'boxes_per_s_total': 19.14108555184067, 'n_images': 393, 'n_boxes': 500, 'decode_s': 16.626039028167725, 'crop_resize_s': 3.105858087539673, 'decode_s_per_image': 0.042305442819765206, 'n_degenerate_boxes': 0, 'n_tiny_boxes': 0, 'n_fully_outside_boxes': 0}
+[00:54:09] TF32 after NEW path: {'matmul_allow_tf32': True, 'cudnn_allow_tf32': True, 'matmul_fp32_precision': 'tf32', 'cudnn_fp32_precision': 'tf32'}
+[00:54:09] extracting raw pooled features via the streaming path (diagnostic-only re-implementation) for the cosine check
+
+=== streaming inference verification (N=500) ===
+TF32 pinned (both paths): {'matmul_allow_tf32': True, 'cudnn_allow_tf32': True, 'matmul_fp32_precision': 'tf32', 'cudnn_fp32_precision': 'tf32'}
+max abs logit diff:  0.415833
+mean abs logit diff: 0.022650
+tolerance: 0.01  ->  FAIL
+
+pooled-feature cosine similarity (old vs new): median=0.999932 min=0.999429
+  (calibration: bf16-vs-fp32 rounding >= 0.9988; two jitter views of the same crop: 0.85-0.95)
+argmax real-class (0-33) differs on 2/500 boxes
+[00:54:35] appended to /root/project/docs/streaming-inference-verify.md

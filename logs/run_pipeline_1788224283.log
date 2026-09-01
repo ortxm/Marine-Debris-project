@@ -1,0 +1,23 @@
+[00:58:31] TF32 before: {'matmul.allow_tf32': False, 'cudnn.allow_tf32': True, 'matmul.fp32_precision': 'none', 'cudnn.fp32_precision': 'none'}
+[00:58:31] TF32 after:  {'matmul.allow_tf32': True, 'cudnn.allow_tf32': True, 'matmul.fp32_precision': 'tf32', 'cudnn.fp32_precision': 'tf32'}
+[00:58:31] loaded data/processed/boxes_checkpoint_best_ema.parquet: 343569 boxes over 2342 images
+[00:58:31] probe: rep=siglip2_pooled preproc=P2 cfg=siglip2_pooled__P2
+[00:58:31] 4 config(s) split into 2 classifier pass(es): [('shared (plain threshold)', ['k3', 'k6', 'k10']), ('separate (top_n_per_image=100, config=k1_top100)', ['k1_top100'])]
+[00:58:31] pass [shared (plain threshold)]: 30848 boxes (['k3', 'k6', 'k10'])
+[00:58:31] running LIVE classifier inference for this pass: 30848 boxes, batch_size=32
+[00:58:31] TF32 before: {'matmul.allow_tf32': True, 'cudnn.allow_tf32': True, 'matmul.fp32_precision': 'tf32', 'cudnn.fp32_precision': 'tf32'}
+[00:58:31] TF32 after:  {'matmul.allow_tf32': True, 'cudnn.allow_tf32': True, 'matmul.fp32_precision': 'tf32', 'cudnn.fp32_precision': 'tf32'}
+Warning: You are sending unauthenticated requests to the HF Hub. Please set a HF_TOKEN to enable higher rate limits and faster downloads.
+[01:07:10] pass done in 518.3s (60.1 boxes/s end-to-end)
+[01:07:10] [k3] thr=0.05 k=3 tau=0.5 forced_group=[15, 19, 22, 26, 28, 29] top_n_per_image=None: 30848 boxes -> emit
+[01:07:18] [k3] AP@50=0.7537 mean_det/img=36.14 max_pre_cap=1228 n_images_capped=417
+[01:07:18] [k6] thr=0.05 k=6 tau=0.5 forced_group=[15, 19, 22, 26, 28, 29] top_n_per_image=None: 30848 boxes -> emit
+[01:07:29] [k6] AP@50=0.7564 mean_det/img=43.87 max_pre_cap=1470 n_images_capped=544
+[01:07:29] [k10] thr=0.1 k=10 tau=0.0 forced_group=[15, 22, 26, 28] top_n_per_image=None: 14504 boxes -> emit
+[01:07:40] [k10] AP@50=0.7569 mean_det/img=37.36 max_pre_cap=1231 n_images_capped=378
+[01:07:40] pass [separate (top_n_per_image=100, config=k1_top100)]: 180339 boxes (['k1_top100'])
+[01:07:42] running LIVE classifier inference for this pass: 180339 boxes, batch_size=32
+[01:53:13] pass done in 2731.8s (66.0 boxes/s end-to-end)
+[01:53:13] [k1_top100] thr=0.01 k=1 tau=0.0 forced_group=[15, 22, 26, 28] top_n_per_image=100: 180339 boxes -> emit
+[01:53:29] [k1_top100] AP@50=0.7153 mean_det/img=88.05 max_pre_cap=400 n_images_capped=1717
+[01:53:29] appended results to /root/project/docs/pipeline-results.md
