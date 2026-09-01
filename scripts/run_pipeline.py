@@ -71,6 +71,7 @@ from src.emit import compute_class_priors, emit_for_rows  # noqa: E402
 from src.submission import write_submission, read_submission  # noqa: E402
 from scripts.evaluate import load_val_gt  # noqa: E402
 from scripts.emit_and_score import score_quiet  # noqa: E402
+from scripts.extract_features import setup_tf32  # noqa: E402
 
 CROP_MANIFEST_PATH = ROOT / "configs/crop_manifest.parquet"
 VAL_IMAGES_DIR = ROOT / "data/raw/train_dataset/train_dataset/images"  # val is a subset of this dir
@@ -130,6 +131,18 @@ def select_base_for_pass(boxes_df, configs):
 
 
 def run_configs(boxes_parquet, configs, split, batch_size):
+    # Explicit and defensive, not just relying on load_siglip_model()'s implicit first-call
+    # side effect: forces TF32 on (torch.backends.cuda.matmul.allow_tf32=True, fp32_precision=
+    # "tf32", same for cudnn) BEFORE any GPU work in this process. This is the SAME setting
+    # scripts/extract_features.py's run() forces unconditionally -- every cached feature this
+    # project's gates and priors are calibrated against was computed under it. Idempotent, so
+    # calling it here even though load_siglip_model() would do it anyway on first use costs
+    # nothing and makes the precision setting visible in this script rather than an implicit
+    # side effect two imports away (see scripts/verify_streaming_inference.py's investigation:
+    # this project's own two-different-entry-points-in-one-process case is where a TF32-state
+    # mismatch actually surfaced).
+    setup_tf32()
+
     boxes_df = pd.read_parquet(boxes_parquet)
     log(f"loaded {boxes_parquet}: {len(boxes_df)} boxes over {boxes_df.image_filename.nunique()} images")
 
