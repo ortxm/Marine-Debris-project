@@ -1,0 +1,19 @@
+[00:32:25] loaded data/processed/boxes_checkpoint_best_ema.parquet: 343569 boxes over 2342 images
+[00:32:25] base set (objectness >= min threshold 0.01): 343569 boxes (shared classifier pass for all 4 config(s))
+[00:32:29] probe: rep=siglip2_pooled preproc=P2 cfg=siglip2_pooled__P2
+[00:32:29] running LIVE classifier inference ONCE: 343569 boxes, batch_size=32
+Traceback (most recent call last):
+  File "/root/project/scripts/run_pipeline.py", line 219, in <module>
+    main()
+  File "/root/project/scripts/run_pipeline.py", line 215, in main
+    run_configs(args.boxes_parquet, configs, args.split, args.batch_size)
+  File "/root/project/scripts/run_pipeline.py", line 107, in run_configs
+    logits, flags, timing = run_inference_many(image_and_boxes, probe, batch_size=batch_size)
+                            ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/root/project/src/inference.py", line 231, in run_inference_many
+    crops, flags, decode_stats = crop_many(image_and_boxes)
+                                 ^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/root/project/src/inference.py", line 145, in crop_many
+    crops = np.empty((n, output_size, output_size, 3), dtype=np.uint8)
+            ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+numpy._core._exceptions._ArrayMemoryError: Unable to allocate 252. GiB for an array with shape (343569, 512, 512, 3) and data type uint8
