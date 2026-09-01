@@ -1,11 +1,21 @@
 """
-Evaluate one or more trained-detector checkpoints on val. rfdetr env, GPU.
-Takes N checkpoint paths, runs inference over the full 2,342-image val
-split at threshold=0.01 for each (same operating point as
-scripts/zeroshot_baseline.py, for direct comparability), writes a boxes
-parquet per checkpoint, and APPENDS a report section per checkpoint to
-docs/detector-eval.md (never overwrites -- results accumulate across many
-runs, keyed by checkpoint name).
+Evaluate one or more trained-detector checkpoints. rfdetr env, GPU.
+Takes N checkpoint paths, runs inference at threshold=0.01 for each (same
+operating point as scripts/zeroshot_baseline.py, for direct
+comparability), and writes a boxes parquet per checkpoint.
+
+--split val (default): full 2,342-image val split, GT-based report
+(recall vs threshold, vs top-N, size buckets, per-class, IoU histogram)
+APPENDED per checkpoint to docs/detector-eval.md (never overwrites --
+results accumulate across many runs, keyed by checkpoint name).
+
+--split test: all 2,092 test images, read directly from
+data/raw/test_dataset/prelim test set/ (read-only -- no dataset_dir
+symlink tree needed, since predict() only wants a list of image paths,
+unlike training's Roboflow-format requirement). Writes
+boxes_<checkpoint>_test.parquet ONLY -- no recall/size-bucket/per-class/
+IoU-histogram computation and nothing appended to docs/detector-eval.md,
+since test has no GT at all.
 
 Per checkpoint, reports:
   a) class-agnostic recall @ IoU 0.5 vs score threshold
@@ -58,6 +68,11 @@ import pandas as pd
 REPO = Path("/root/project")
 VAL_COCO_JSON = REPO / "data/rfdetr/valid/_annotations.coco.json"
 VAL_IMG_DIR = REPO / "data/rfdetr/valid"
+# Points directly at data/raw (read-only, per CLAUDE.md) rather than a third symlink dir --
+# predict() only needs a list of image paths, not a Roboflow-format annotated dataset_dir like
+# training needs. 2,092 .jpg files confirmed directly under this directory (no images/
+# subdirectory, unlike train_dataset), by filename listing only -- no image content read.
+TEST_IMG_DIR = REPO / "data/raw/test_dataset/prelim test set"
 TRAIN_LABEL_JSON = REPO / "data/raw/train_dataset/train_dataset/train_label.json"
 SPLIT_CSV = REPO / "configs/split_assignment.csv"
 BOXES_OUT_DIR = REPO / "data/processed"
@@ -245,14 +260,14 @@ def load_rfdetr_checkpoint(path):
     raise ValueError(f"{path}: unrecognized checkpoint format (keys={list(ckpt.keys())})")
 
 
-def run_inference(model, images_meta, batch_size, log_path):
+def run_inference(model, images_meta, batch_size, log_path, img_dir):
     rows = []
     t0 = time.time()
     n = len(images_meta)
     with open(log_path, "a") as logf:
         for start in range(0, n, batch_size):
             batch = images_meta[start:start + batch_size]
-            paths = [str(VAL_IMG_DIR / im["file_name"]) for im in batch]
+            paths = [str(img_dir / im["file_name"]) for im in batch]
             preds = model.predict(paths, threshold=SCORE_THRESHOLD)
             if not isinstance(preds, list):
                 preds = [preds]
@@ -330,9 +345,35 @@ def main():
     ap.add_argument("--checkpoints", nargs="+", required=True)
     ap.add_argument("--batch-size", type=int, default=8)
     ap.add_argument("--log", type=str, required=True)
+    ap.add_argument("--split", choices=["val", "test"], default="val",
+                     help="val (default): full recall/size-bucket/per-class/IoU-histogram report against GT, "
+                          "appended to docs/detector-eval.md. test: boxes-only, NO metrics (test has no GT) -- "
+                          "writes boxes_<checkpoint>_test.parquet over all 2,092 test images and nothing else. "
+                          f"Test images read directly from {TEST_IMG_DIR} (read-only, per CLAUDE.md).")
     args = ap.parse_args()
 
     BOXES_OUT_DIR.mkdir(parents=True, exist_ok=True)
+
+    if args.split == "test":
+        images_meta = [{"file_name": p.name} for p in sorted(TEST_IMG_DIR.glob("*.jpg"))]
+        print(f"test split: {len(images_meta)} images from {TEST_IMG_DIR}")
+        for ckpt_path in args.checkpoints:
+            ckpt_path = Path(ckpt_path)
+            ckpt_name = ckpt_path.stem
+            print(f"=== running test-split inference for {ckpt_name} ({ckpt_path}) ===")
+
+            model = load_rfdetr_checkpoint(ckpt_path)
+            df = run_inference(model, images_meta, args.batch_size, args.log, img_dir=TEST_IMG_DIR)
+            del model
+            import torch
+            if torch.cuda.is_available():
+                torch.cuda.empty_cache()
+
+            boxes_path = BOXES_OUT_DIR / f"boxes_{ckpt_name}_test.parquet"
+            df.to_parquet(boxes_path, index=False)
+            print(f"wrote {boxes_path} ({len(df)} rows)")
+        print(f"done, {len(args.checkpoints)} checkpoint(s), test split, boxes-only (no metrics -- no GT on test)")
+        return
 
     gt_collapsed = load_val_gt_collapsed()
     gt_percat, cat_names = load_val_gt_per_class()
@@ -346,7 +387,7 @@ def main():
         print(f"=== evaluating {ckpt_name} ({ckpt_path}) ===")
 
         model = load_rfdetr_checkpoint(ckpt_path)
-        df = run_inference(model, images_meta, args.batch_size, args.log)
+        df = run_inference(model, images_meta, args.batch_size, args.log, img_dir=VAL_IMG_DIR)
         del model
         import torch
         if torch.cuda.is_available():
