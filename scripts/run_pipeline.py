@@ -28,6 +28,24 @@ oracle-box config in docs/e2e-results.md -- no new hyperparameter
 introduced) -> write_submission -> (val) read_submission -> score_quiet,
 or (test) leave submission.csv on disk, no scoring (test has no GT).
 
+A config's "k" field is either a fixed int (global k, unchanged
+behavior) or the string "auto": per-image k against the 100-cap,
+k_img = clip(floor(K_IMG_CAP / n_boxes_in_image), K_IMG_MIN, K_IMG_MAX)
+-- a sparse image gets a bigger k instead of wasting cap headroom, a
+dense image gets k=1 instead of hard-truncating at the cap. Computed
+per DISTINCT k_img value present (<= K_IMG_MAX - K_IMG_MIN + 1 groups)
+via that many separate emit_for_rows calls, one per group, on that
+group's own row subset -- the per-box emission math itself is
+unchanged, unmodified in src/emit.py; this is an orchestration-only
+addition here.
+
+Classifier logits are cached to data/processed/logits_cache/ per pass
+(keyed by boxes parquet name + the pass's min threshold + its top_n, if
+any; validated against a content hash + row count of the pass's exact
+base box set before being trusted) -- an emission-only change (new tau/
+k/forced_group/top_n on an ALREADY-COMPUTED box selection) reuses the
+cached logits instead of re-running the classifier.
+
 Multiple --configs run in ONE process, and the probe/SigLIP2 model load
 ONCE for the whole process regardless (src/inference.py's module-level
 _model_cache) -- but the classifier's forward pass runs in TWO TIERS, not
@@ -54,6 +72,7 @@ one shared pass over every config's box needs:
      src/inference.py's old full-materialization crop path).
 """
 import argparse
+import hashlib
 import json
 import shutil
 import sys
@@ -81,8 +100,17 @@ PROBE_CKPT = ROOT / "data/processed/gate_a_probes/siglip2_pooled__P2__lr0.0003.p
 VAL_SUBMISSION_DIR = ROOT / "logs/run_pipeline"
 TEST_SUBMISSION_DIR = ROOT / "docs"
 REPORT_PATH = ROOT / "docs/pipeline-results.md"
+LOGITS_CACHE_DIR = ROOT / "data/processed/logits_cache"
 
 BETA = 0.0  # matches every oracle-box config in docs/e2e-results.md; no new hyperparameter
+
+# Per-image k allocation ("k": "auto" in a config): k_img = clip(floor(cap / n_boxes_in_image),
+# k_min, k_max), against the SAME 100-detections-per-image cap write_submission enforces. A
+# sparse image (few boxes) gets a bigger k instead of wasting cap headroom; a dense image gets
+# k=1 instead of truncating hard at the cap.
+K_IMG_CAP = 100
+K_IMG_MIN = 1
+K_IMG_MAX = 10
 
 
 def log(msg):
@@ -113,10 +141,12 @@ def select_base_for_pass(boxes_df, configs):
     minimum threshold among its configs, additionally restricted to each
     image's top-N rank when every config in the pass shares the same
     top_n_per_image (true by construction here -- group_configs_into_passes
-    never mixes a top-N config with anything else)."""
+    never mixes a top-N config with anything else). Returns (base_df,
+    min_thr, top_n) -- min_thr/top_n identify the pass for logits caching."""
     min_thr = min(c["threshold"] for c in configs)
     base_df = boxes_df[boxes_df.objectness >= min_thr].reset_index(drop=True)
     top_ns = {c.get("top_n_per_image") for c in configs}
+    top_n = None
     if len(top_ns) == 1 and next(iter(top_ns)) is not None:
         top_n = next(iter(top_ns))
         base_df["_rank_in_image"] = (
@@ -127,7 +157,59 @@ def select_base_for_pass(boxes_df, configs):
         base_df["_rank_in_image"] = (
             base_df.groupby("image_filename")["objectness"].rank(method="first", ascending=False)
         )
-    return base_df
+    return base_df, min_thr, top_n
+
+
+def base_df_fingerprint(base_df):
+    """Content hash of the columns that determine what the classifier actually sees (not
+    _rank_in_image, which is derived) -- used to validate a logits cache hit."""
+    cols = base_df[["image_filename", "x", "y", "w", "h", "objectness"]]
+    h = pd.util.hash_pandas_object(cols, index=False).values
+    return hashlib.sha256(h.tobytes()).hexdigest()
+
+
+def logits_cache_paths(boxes_parquet, min_thr, top_n):
+    key = f"{Path(boxes_parquet).stem}__thr{min_thr}"
+    if top_n is not None:
+        key += f"_top{top_n}"
+    return LOGITS_CACHE_DIR / f"{key}.npy", LOGITS_CACHE_DIR / f"{key}.json"
+
+
+def load_logits_cache(boxes_parquet, base_df, min_thr, top_n):
+    """Returns cached logits (aligned to base_df's row order) if a cache file exists AND its
+    stored fingerprint/row-count match base_df exactly, else None."""
+    npy_path, meta_path = logits_cache_paths(boxes_parquet, min_thr, top_n)
+    if not (npy_path.exists() and meta_path.exists()):
+        return None
+    meta = json.loads(meta_path.read_text())
+    if meta.get("n_rows") != len(base_df) or meta.get("fingerprint") != base_df_fingerprint(base_df):
+        log(f"logits cache at {npy_path} exists but does not match this base set (stale) -- "
+            f"recomputing")
+        return None
+    log(f"reusing cached logits: {npy_path} ({meta['n_rows']} boxes, fingerprint match, "
+        f"cached {meta.get('created', '?')})")
+    return np.load(npy_path)
+
+
+def save_logits_cache(boxes_parquet, base_df, min_thr, top_n, logits):
+    LOGITS_CACHE_DIR.mkdir(parents=True, exist_ok=True)
+    npy_path, meta_path = logits_cache_paths(boxes_parquet, min_thr, top_n)
+    np.save(npy_path, logits)
+    meta_path.write_text(json.dumps(dict(
+        fingerprint=base_df_fingerprint(base_df), n_rows=len(base_df),
+        boxes_parquet=str(boxes_parquet), min_thr=min_thr, top_n=top_n,
+        created=time.strftime("%Y-%m-%dT%H:%M:%S"),
+    )))
+    log(f"cached logits to {npy_path} for reuse by future emission-only reruns on this box set")
+
+
+def compute_k_img(sub_df, cap=K_IMG_CAP, k_min=K_IMG_MIN, k_max=K_IMG_MAX):
+    """k_img = clip(floor(cap / n_boxes_in_image), k_min, k_max), per image, broadcast onto
+    every row of that image. n_boxes_in_image is sub_df's OWN post-threshold/top-N box count --
+    what actually competes for the cap at this config's operating point, not the pass's shared
+    (lower-threshold) base set."""
+    n_boxes_per_image = sub_df.groupby("image_filename")["image_filename"].transform("size")
+    return (cap // n_boxes_per_image).clip(lower=k_min, upper=k_max).astype(int)
 
 
 def run_configs(boxes_parquet, configs, split, batch_size):
@@ -173,19 +255,22 @@ def run_configs(boxes_parquet, configs, split, batch_size):
 
     results = {}
     for pass_label, pass_configs in passes:
-        base_df = select_base_for_pass(boxes_df, pass_configs)
+        base_df, min_thr, top_n = select_base_for_pass(boxes_df, pass_configs)
         log(f"pass [{pass_label}]: {len(base_df)} boxes "
             f"({[c['name'] for c in pass_configs]})")
 
-        image_and_boxes = [
-            (str(img_dir / r.image_filename), r.x, r.y, r.w, r.h)
-            for r in base_df.itertuples(index=False)
-        ]
-        log(f"running LIVE classifier inference for this pass: {len(image_and_boxes)} boxes, "
-            f"batch_size={batch_size}")
-        t0 = time.time()
-        logits, flags, timing = run_inference_many(image_and_boxes, probe, batch_size=batch_size)
-        log(f"pass done in {time.time()-t0:.1f}s ({timing['boxes_per_s_total']:.1f} boxes/s end-to-end)")
+        logits = load_logits_cache(boxes_parquet, base_df, min_thr, top_n)
+        if logits is None:
+            image_and_boxes = [
+                (str(img_dir / r.image_filename), r.x, r.y, r.w, r.h)
+                for r in base_df.itertuples(index=False)
+            ]
+            log(f"running LIVE classifier inference for this pass: {len(image_and_boxes)} boxes, "
+                f"batch_size={batch_size}")
+            t0 = time.time()
+            logits, flags, timing = run_inference_many(image_and_boxes, probe, batch_size=batch_size)
+            log(f"pass done in {time.time()-t0:.1f}s ({timing['boxes_per_s_total']:.1f} boxes/s end-to-end)")
+            save_logits_cache(boxes_parquet, base_df, min_thr, top_n, logits)
 
         results.update(run_configs_in_pass(
             pass_configs, base_df, logits, len(base_df), split, submission_dir,
@@ -220,23 +305,50 @@ def run_configs_in_pass(configs, base_df, logits, pass_box_count, split, submiss
         mask = base_df["objectness"] >= thr
         if top_n is not None:
             mask &= base_df["_rank_in_image"] <= top_n
-        sub_df = base_df[mask]
+        sub_df = base_df[mask].reset_index(drop=True)
         sub_logits = logits[mask.to_numpy()]
         sub_objectness = sub_df.objectness.to_numpy()
 
         log(f"[{name}] thr={thr} k={k} tau={tau} forced_group={sorted(forced_group)} "
             f"top_n_per_image={top_n}: {len(sub_df)} boxes -> emit")
 
-        per_row_dets, p_bg = emit_for_rows(
-            sub_logits, tau, k, BETA, forced_group, log_priors_view, p_objectness=sub_objectness
-        )
         detections = []
-        for r, dets in zip(sub_df.itertuples(index=False), per_row_dets):
-            for cat, score in dets:
-                detections.append(dict(
-                    image_filename=r.image_filename, label_id=cat,
-                    x=float(r.x), y=float(r.y), w=float(r.w), h=float(r.h), confidence=score,
-                ))
+        per_image_k_dist = None
+        if k == "auto":
+            # Per-image k against the 100-cap, not one global k -- see module docstring.
+            # emit_for_rows takes one scalar k per call, so group rows by their image's own
+            # k_img value (<= K_IMG_MAX-1 = 9 distinct groups) and call it once per group; the
+            # per-box geometry/emission math is otherwise IDENTICAL, unchanged.
+            k_img = compute_k_img(sub_df)
+            per_image_k_dist = (
+                sub_df.assign(_k=k_img).groupby("_k")["image_filename"].nunique().sort_index()
+            )
+            log(f"[{name}] k_img distribution (images per k value): {dict(per_image_k_dist)}")
+            for k_val in sorted(k_img.unique()):
+                group_mask = (k_img == k_val).to_numpy()
+                g_df = sub_df[group_mask]
+                g_logits = sub_logits[group_mask]
+                g_objectness = sub_objectness[group_mask]
+                per_row_dets, _ = emit_for_rows(
+                    g_logits, tau, int(k_val), BETA, forced_group, log_priors_view,
+                    p_objectness=g_objectness,
+                )
+                for r, dets in zip(g_df.itertuples(index=False), per_row_dets):
+                    for cat, score in dets:
+                        detections.append(dict(
+                            image_filename=r.image_filename, label_id=cat,
+                            x=float(r.x), y=float(r.y), w=float(r.w), h=float(r.h), confidence=score,
+                        ))
+        else:
+            per_row_dets, p_bg = emit_for_rows(
+                sub_logits, tau, k, BETA, forced_group, log_priors_view, p_objectness=sub_objectness
+            )
+            for r, dets in zip(sub_df.itertuples(index=False), per_row_dets):
+                for cat, score in dets:
+                    detections.append(dict(
+                        image_filename=r.image_filename, label_id=cat,
+                        x=float(r.x), y=float(r.y), w=float(r.w), h=float(r.h), confidence=score,
+                    ))
 
         if split == "val":
             sub_path = submission_dir / f"val_submission_{name}.csv"
@@ -257,7 +369,11 @@ def run_configs_in_pass(configs, base_df, logits, pass_box_count, split, submiss
                 f"{ap50:.4f} | {mean_det_per_img:.2f} | {cap_stats['max_pre_cap_detections_per_image']} | "
                 f"{cap_stats['n_images_capped']} |\n"
             )
-            results[name] = dict(ap50=ap50, cap_stats=cap_stats, submission_path=str(sub_path))
+            if per_image_k_dist is not None:
+                report_lines.append(f"  - `{name}` k_img distribution (images per k value): "
+                                     f"{dict(per_image_k_dist)}\n")
+            results[name] = dict(ap50=ap50, cap_stats=cap_stats, submission_path=str(sub_path),
+                                  k_img_distribution=(dict(per_image_k_dist) if per_image_k_dist is not None else None))
         else:
             log(f"[{name}] test submission written: {sub_path} "
                 f"mean_det/img={mean_det_per_img:.2f} "
@@ -279,8 +395,9 @@ def main():
     ap.add_argument("--split", choices=["val", "test"], default="val")
     ap.add_argument("--configs", required=True,
                      help='JSON list, e.g. \'[{"name":"c1","threshold":0.05,"k":3,"tau":0.5,'
-                          '"forced_group":[15,19,22,26,28,29]}]\'. Optional per-config '
-                          '"top_n_per_image" and "note" keys.')
+                          '"forced_group":[15,19,22,26,28,29]}]\'. "k" may also be the string '
+                          '"auto" for per-image k against the 100-cap (see module docstring). '
+                          'Optional per-config "top_n_per_image" and "note" keys.')
     ap.add_argument("--batch-size", type=int, default=32)
     args = ap.parse_args()
 
