@@ -1,0 +1,15 @@
+[03:14:48] TF32 before: {'matmul.allow_tf32': False, 'cudnn.allow_tf32': True, 'matmul.fp32_precision': 'none', 'cudnn.fp32_precision': 'none'}
+[03:14:48] TF32 after:  {'matmul.allow_tf32': True, 'cudnn.allow_tf32': True, 'matmul.fp32_precision': 'tf32', 'cudnn.fp32_precision': 'tf32'}
+[03:14:48] loaded data/processed/boxes_checkpoint_best_ema_test.parquet: 292328 boxes over 2092 images
+[03:14:48] probe: rep=siglip2_pooled preproc=P2 cfg=siglip2_pooled__P2
+[03:14:48] 1 config(s) split into 1 classifier pass(es): [('shared (plain threshold)', ['checkpoint_best_ema_k10'])]
+[03:14:48] pass [shared (plain threshold)]: 12262 boxes (['checkpoint_best_ema_k10'])
+[03:14:48] running LIVE classifier inference for this pass: 12262 boxes, batch_size=32
+[03:14:48] TF32 before: {'matmul.allow_tf32': True, 'cudnn.allow_tf32': True, 'matmul.fp32_precision': 'tf32', 'cudnn.fp32_precision': 'tf32'}
+[03:14:48] TF32 after:  {'matmul.allow_tf32': True, 'cudnn.allow_tf32': True, 'matmul.fp32_precision': 'tf32', 'cudnn.fp32_precision': 'tf32'}
+[03:18:54] pass done in 246.4s (50.7 boxes/s end-to-end)
+[03:18:54] cached logits to /root/project/data/processed/logits_cache/boxes_checkpoint_best_ema_test__thr0.1.npy for reuse by future emission-only reruns on this box set
+[03:18:54] [checkpoint_best_ema_k10] thr=0.1 k=10 tau=0.0 forced_group=[15, 22, 26, 28] top_n_per_image=None: 12262 boxes -> emit
+[03:18:55] [checkpoint_best_ema_k10] test submission written: /root/project/docs/submission_checkpoint_best_ema_k10.csv mean_det/img=35.22 max_pre_cap=1090 n_images_capped=295
+[03:18:55] single test config -- also copied to canonical /root/project/docs/submission.csv
+[03:18:55] appended results to /root/project/docs/pipeline-results.md

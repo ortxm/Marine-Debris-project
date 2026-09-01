@@ -20,3 +20,13 @@
   - `auto_thr05` k_img distribution (images per k value): {1: np.int64(147), 2: np.int64(100), 3: np.int64(89), 4: np.int64(75), 5: np.int64(62), 6: np.int64(40), 7: np.int64(65), 8: np.int64(23), 9: np.int64(44), 10: np.int64(1697)}
 | auto_thr10 | 30848 | 0.1 | auto | 0.5 | [15, 19, 22, 26, 28, 29] |  | 0.7549 | 38.13 | 715 | 366 |
   - `auto_thr10` k_img distribution (images per k value): {1: np.int64(41), 2: np.int64(44), 3: np.int64(38), 4: np.int64(45), 5: np.int64(54), 6: np.int64(37), 7: np.int64(29), 8: np.int64(18), 9: np.int64(35), 10: np.int64(2000)}
+
+---
+
+# run_pipeline.py: data/processed/boxes_checkpoint_best_ema_test.parquet, split=test, 1 config(s) in 1 pass(es)
+
+| config | pass boxes | thr | k | tau | forced_group | note | mean det/img (post-cap) | max pre-cap det/img | n_images_capped | submission path |
+|---|---|---|---|---|---|---|---|---|---|---|
+| checkpoint_best_ema_k10 | 12262 | 0.1 | 10 | 0.0 | [15, 22, 26, 28] |  | 35.22 | 1090 | 295 | /root/project/docs/submission_checkpoint_best_ema_k10.csv |
+
+Single test config: also copied to canonical `/root/project/docs/submission.csv`.
